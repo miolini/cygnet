@@ -56,26 +56,84 @@ Measured on real x86-64 hardware (`biggy`: AMD Ryzen 9 7950X 16-Core / 32-Thread
 | **03** | Mini-GPT Trainer (160 steps on TinyShakespeare + Braille TUI) | — | **`206,940.9 tok/s`** (`0.05 s`), `grad_cos=0.9999999` | Loss `4.1740 → 2.0828` in 50 ms |
 | **04** | Kernel Surgeon (`122` held-out scenarios + `3` live traps) | `119/122` (`97.54%`, multi-sec LLM) | **`122/122` (`100.00%`)**, `0` dangerous, **`145.1 ns/dec`** | `3/3` live `#PF`/`#DE`/`#UD` traps healed |
 
-### 3. Live AMD Ryzen 9 7950X QEMU/KVM VGA Screenshots (`screendump`)
+### 3. Live AMD Ryzen 9 7950X QEMU/KVM VGA Gallery (2 Screenshots per Phase)
 
+#### Phase 01 — Qwen3 `Q8_0` Transformer (`33,203 tok/s`, `16/16` tokens, `cos=0.9999999`)
 <table>
 <tr>
 <td align="center" width="50%">
-<img src="assets/biggy-phase02-forth-os-vga.png" alt="Phase 02 Bare-Metal Ring 0 Forth OS on AMD Ryzen 9 7950X QEMU/KVM" width="480" />
+<img src="assets/p01-qwen3-bench.png" alt="Phase 01 Qwen3 Q8_0 Comparative Benchmark on Ryzen 9 7950X KVM" width="480" />
 <br />
-<sub><b>Phase 02 (Bare-Metal Ring 0 KVM):</b> Live Forth colon definitions (<code>SQUARES</code>, <code>MUL</code>, <code>APPLES</code>) + <code>/bench</code> (1,000× INT8 Forth steps)</sub>
+<sub>Comparative 1,600-token KVM benchmark: Ref C vs Cygnet LLVM IR + Forth</sub>
 </td>
 <td align="center" width="50%">
-<img src="assets/biggy-phase01-04-vga.png" alt="Phases 01 and 04 on AMD Ryzen 9 7950X QEMU/KVM Linux 6.12" width="480" />
+<img src="assets/p01-qwen3-forth.png" alt="Phase 01 Factored qwen3.fs and Parity Run on Ryzen 9 7950X KVM" width="480" />
 <br />
-<sub><b>Phases 01 &amp; 04 (Linux 6.12 KVM <code>tty0</code>):</b> Qwen3 Q8_0 (<code>33,352 tok/s</code>) + Kernel Surgeon (<code>122/122</code>, <code>3/3</code> live traps)</sub>
+<sub>Factored <code>qwen3.fs</code> (<code>ATTN-BLK</code> / <code>FFN-BLK</code>) + live parity run</sub>
 </td>
 </tr>
+</table>
+
+#### Phase 02 — Bare-Metal Ring 0 Forth OS (`16,664 B`, Zero Linux, Zero libc)
+<table>
 <tr>
-<td align="center" colspan="2">
-<img src="assets/biggy-phase05-jev-vga.png" alt="Phases 03 and 05 on AMD Ryzen 9 7950X QEMU/KVM Linux 6.12" width="640" />
+<td align="center" width="50%">
+<img src="assets/p02-baremetal-boot.png" alt="Phase 02 Bare-Metal Forth OS Boot and Live Definitions on Ryzen 9 7950X KVM" width="480" />
 <br />
-<sub><b>Phases 03 &amp; 05 (Linux 6.12 KVM <code>tty0</code>):</b> Mini-GPT Trainer + eBPF-Jev 21 KB INT8 RNN (<code>113 ns/inf</code>, <code>8.84M /s</code>, <code>500/500</code> <code>0-LSB</code> parity)</sub>
+<sub>Bare-metal KVM boot + live Ring 0 Forth colon definitions (<code>SQUARES</code>, <code>MUL</code>, <code>APPLES</code>)</sub>
+</td>
+<td align="center" width="50%">
+<img src="assets/p02-baremetal-bench.png" alt="Phase 02 Bare-Metal Forth OS /bench and SUM100 on Ryzen 9 7950X KVM" width="480" />
+<br />
+<sub>Live <code>/bench</code> (1,000× Ring 0 INT8 Forth steps) + <code>SUM100</code> + RDTSC telemetry</sub>
+</td>
+</tr>
+</table>
+
+#### Phase 03 — From-Scratch Mini-GPT Trainer (`209k tok/s`, `grad_cos=0.9999999`)
+<table>
+<tr>
+<td align="center" width="50%">
+<img src="assets/p03-train-run.png" alt="Phase 03 Mini-GPT Trainer TinyShakespeare Run on Ryzen 9 7950X KVM" width="480" />
+<br />
+<sub>160-step TinyShakespeare training (<code>0.05 s</code>, <code>loss 4.1740 → 2.0828</code>) + deterministic re-run</sub>
+</td>
+<td align="center" width="50%">
+<img src="assets/p03-train-forth.png" alt="Phase 03 Factored train.fs on Ryzen 9 7950X KVM" width="480" />
+<br />
+<sub>Factored 57-line <code>train.fs</code> (<code>FWD</code> / <code>BWD</code> / <code>OPT-ALL</code> / <code>STEP</code>)</sub>
+</td>
+</tr>
+</table>
+
+#### Phase 04 — Kernel Surgeon (`122/122` = `100.00%`, `144 ns/dec`, `3/3` Live Traps)
+<table>
+<tr>
+<td align="center" width="50%">
+<img src="assets/p04-surgeon-eval.png" alt="Phase 04 Kernel Surgeon 122 Scenarios and Live Traps on Ryzen 9 7950X KVM" width="480" />
+<br />
+<sub>3 runs over 122 held-out unseen scenarios + 3 live RWX <code>#PF</code>/<code>#DE</code>/<code>#UD</code> traps healed</sub>
+</td>
+<td align="center" width="50%">
+<img src="assets/p04-surgeon-forth.png" alt="Phase 04 Factored surgeon.fs Policy on Ryzen 9 7950X KVM" width="480" />
+<br />
+<sub>Factored 43-line <code>surgeon.fs</code> (<code>PASS?</code> / <code>HALT?</code> / <code>POLICY</code> / <code>SYNTH</code>)</sub>
+</td>
+</tr>
+</table>
+
+#### Phase 05 — Linux `6.12` eBPF-Jev 21 KB INT8 RNN (`113 ns/inf`, `8.83M /s`, `500/500` `0-LSB`)
+<table>
+<tr>
+<td align="center" width="50%">
+<img src="assets/p05-jev-trials.png" alt="Phase 05 eBPF-Jev 3x100k Interleaved Trials on Ryzen 9 7950X KVM" width="480" />
+<br />
+<sub>3 interleaved trials × 100,000 inferences (Ref C <code>-O2</code>/<code>-O3</code> vs Cygnet AVX2 + Forth)</sub>
+</td>
+<td align="center" width="50%">
+<img src="assets/p05-jev-forth.png" alt="Phase 05 Factored jev.fs and Linux 6.12 BPF LSM on Ryzen 9 7950X KVM" width="480" />
+<br />
+<sub>Active Linux 6.12 <code>bpf</code> LSM + factored 65-line <code>jev.fs</code> + 100k-inference parity run</sub>
 </td>
 </tr>
 </table>
