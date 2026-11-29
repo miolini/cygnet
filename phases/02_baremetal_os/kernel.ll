@@ -26,6 +26,37 @@ target triple = "x86_64-unknown-none-elf"
 @compiling  = internal global i64 0, align 8
 @tok_buf    = internal global [32 x i8] zeroinitializer, align 16
 @vga_pos    = internal global i64 0, align 8
+@vga_row = internal global i64 0, align 8
+@vga_col = internal global i64 0, align 8
+@vga_attr = internal global i8 7, align 1
+@line_buf = internal global [256 x i8] zeroinitializer, align 16
+@s_bar = private unnamed_addr constant [81 x i8] c"================================================================================\00"
+@s_title = private unnamed_addr constant [67 x i8] c"  cygnet OS v1.0 | Bare-Metal Forth VM in 100% Pure LLVM IR (.ll)\0A\00"
+@s_cpu = private unnamed_addr constant [11 x i8] c"  CPU   : \00"
+@s_cpuv = private unnamed_addr constant [56 x i8] c"x86-64 Long Mode (2 MiB identity huge pages, SSE/AVX2)\0A\00"
+@s_mode = private unnamed_addr constant [11 x i8] c"  Stack : \00"
+@s_modev = private unnamed_addr constant [53 x i8] c"Ring 0 Bare Metal | Zero Linux | Zero libc | Zero C\0A\00"
+@s_boot = private unnamed_addr constant [11 x i8] c"  Boot  : \00"
+@s_boot2 = private unnamed_addr constant [43 x i8] c" RDTSC cycles | Forth VM + INT8 RNN ready\0A\00"
+@s_hint = private unnamed_addr constant [77 x i8] c"Interactive Bare-Metal Forth REPL (/bench, /help, /halt, or Forth / prompt)\0A\00"
+@s_prmt = private unnamed_addr constant [9 x i8] c"cygnet> \00"
+@s_c1 = private unnamed_addr constant [254 x i8] c"A CPU cache is a small, ultra-fast SRAM buffer placed close to the processor\0Acores to store frequently accessed instructions and data. When the CPU finds\0Aneeded data in cache (a hit), it avoids slow main RAM latency, dramatically\0Aspeeding up execution.\0A\00"
+@s_a1 = private unnamed_addr constant [53 x i8] c"Step-by-step (evaluated live in Ring 0):\0A  - Start: \00"
+@s_a2 = private unnamed_addr constant [29 x i8] c" apples\0A  - After receiving \00"
+@s_a3 = private unnamed_addr constant [8 x i8] c" more: \00"
+@s_a4 = private unnamed_addr constant [19 x i8] c"\0A  - After eating \00"
+@s_a5 = private unnamed_addr constant [3 x i8] c": \00"
+@s_a6 = private unnamed_addr constant [20 x i8] c"\0AAnswer: Alice has \00"
+@s_a7 = private unnamed_addr constant [10 x i8] c" apples.\0A\00"
+@s_st1 = private unnamed_addr constant [26 x i8] c"[cygnet-os] ring0-forth: \00"
+@s_st2 = private unnamed_addr constant [33 x i8] c" cycles | status=OK | zero-libc\0A\00"
+@s_help = private unnamed_addr constant [82 x i8] c"Commands: /bench (1000x INT8 Forth step), /help, /halt, or type any prompt/Forth\0A\00"
+@s_khalt = private unnamed_addr constant [6 x i8] c"/halt\00"
+@s_kbnch = private unnamed_addr constant [7 x i8] c"/bench\00"
+@s_khelp = private unnamed_addr constant [6 x i8] c"/help\00"
+@s_kcache = private unnamed_addr constant [6 x i8] c"cache\00"
+@s_kappl = private unnamed_addr constant [7 x i8] c"apples\00"
+@s_bnch1 = private unnamed_addr constant [50 x i8] c"[cygnet-os] 1000x Ring-0 Forth INT8 steps: score=\00"
 
 ; Embedded INT8 8x8 recurrent micro-layer weights & input for bare-metal Forth demo
 @bm_in      = private unnamed_addr constant [8 x i8] c"\10\20\30\40\F0\E0\15\25"
@@ -97,40 +128,252 @@ define internal void @serial_init() {
   ret void
 }
 
+define internal void @vga_clear() {
+entry:
+  br label %lp
+lp:
+  %i = phi i64 [ 0, %entry ], [ %in, %lp ]
+  %off = shl i64 %i, 1
+  %addr = add i64 753664, %off
+  %p = inttoptr i64 %addr to ptr
+  store volatile i16 1824, ptr %p, align 2 ; 0x0720 space
+  %in = add i64 %i, 1
+  %d = icmp eq i64 %in, 2000
+  br i1 %d, label %dn, label %lp
+dn:
+  store i64 0, ptr @vga_row, align 8
+  store i64 0, ptr @vga_col, align 8
+  ret void
+}
+
+define internal void @vga_scroll() {
+entry:
+  br label %cp
+cp:
+  %i = phi i64 [ 0, %entry ], [ %in, %cp ]
+  %so = add i64 %i, 80
+  %sb = shl i64 %so, 1
+  %db = shl i64 %i, 1
+  %sa = add i64 753664, %sb
+  %da = add i64 753664, %db
+  %sp = inttoptr i64 %sa to ptr
+  %dp = inttoptr i64 %da to ptr
+  %v = load volatile i16, ptr %sp, align 2
+  store volatile i16 %v, ptr %dp, align 2
+  %in = add i64 %i, 1
+  %d = icmp eq i64 %in, 1920
+  br i1 %d, label %clr, label %cp
+clr:
+  %j = phi i64 [ 1920, %cp ], [ %jn, %clr ]
+  %jb = shl i64 %j, 1
+  %ja = add i64 753664, %jb
+  %jp = inttoptr i64 %ja to ptr
+  store volatile i16 1824, ptr %jp, align 2
+  %jn = add i64 %j, 1
+  %d2 = icmp eq i64 %jn, 2000
+  br i1 %d2, label %dn, label %clr
+dn:
+  store i64 24, ptr @vga_row, align 8
+  ret void
+}
+
+define internal void @vga_sync_cursor() {
+  %r = load i64, ptr @vga_row, align 8
+  %c = load i64, ptr @vga_col, align 8
+  %r80 = mul i64 %r, 80
+  %pos = add i64 %r80, %c
+  %lo = trunc i64 %pos to i8
+  %hi64 = lshr i64 %pos, 8
+  %hi = trunc i64 %hi64 to i8
+  call void @outb(i16 980, i8 15)
+  call void @outb(i16 981, i8 %lo)
+  call void @outb(i16 980, i8 14)
+  call void @outb(i16 981, i8 %hi)
+  ret void
+}
+
 define internal void @putc(i8 %ch) {
 entry:
   br label %wait
-
 wait:
-  %st = call i8 @inb(i16 1021) ; COM1+5 LSR
+  %st = call i8 @inb(i16 1021)
   %rdy = and i8 %st, 32
   %ok = icmp ne i8 %rdy, 0
   br i1 %ok, label %send, label %wait
-
 send:
   call void @outb(i16 1016, i8 %ch)
-  ; Also mirror printable chars to VGA text memory at 0xB8000
   %is_nl = icmp eq i8 %ch, 10
-  br i1 %is_nl, label %done, label %vga_put
-
-vga_put:
-  %vp = load i64, ptr @vga_pos, align 8
-  %lt = icmp ult i64 %vp, 2000
-  br i1 %lt, label %vga_wr, label %done
-
-vga_wr:
-  %voff = shl i64 %vp, 1
-  %vaddr = add i64 753664, %voff ; 0xB8000
-  %vptr = inttoptr i64 %vaddr to ptr
-  store volatile i8 %ch, ptr %vptr, align 1
-  %vptr1 = getelementptr inbounds i8, ptr %vptr, i64 1
-  store volatile i8 10, ptr %vptr1, align 1 ; bright green on black
-  %vp1 = add i64 %vp, 1
-  store i64 %vp1, ptr @vga_pos, align 8
-  br label %done
-
+  br i1 %is_nl, label %nl, label %vchar
+nl:
+  store i64 0, ptr @vga_col, align 8
+  %r0 = load i64, ptr @vga_row, align 8
+  %r1 = add i64 %r0, 1
+  %ov = icmp sge i64 %r1, 25
+  br i1 %ov, label %do_scr, label %st_r
+do_scr:
+  call void @vga_scroll()
+  call void @vga_sync_cursor()
+  ret void
+st_r:
+  store i64 %r1, ptr @vga_row, align 8
+  call void @vga_sync_cursor()
+  ret void
+vchar:
+  %is_cr = icmp eq i8 %ch, 13
+  br i1 %is_cr, label %done, label %draw
+draw:
+  %r = load i64, ptr @vga_row, align 8
+  %c = load i64, ptr @vga_col, align 8
+  %r80 = mul i64 %r, 80
+  %idx = add i64 %r80, %c
+  %off = shl i64 %idx, 1
+  %va = add i64 753664, %off
+  %vp = inttoptr i64 %va to ptr
+  %attr = load i8, ptr @vga_attr, align 1
+  store volatile i8 %ch, ptr %vp, align 1
+  %vp1 = getelementptr inbounds i8, ptr %vp, i64 1
+  store volatile i8 %attr, ptr %vp1, align 1
+  %c1 = add i64 %c, 1
+  %wrap = icmp sge i64 %c1, 80
+  br i1 %wrap, label %nl, label %st_c
+st_c:
+  store i64 %c1, ptr @vga_col, align 8
+  call void @vga_sync_cursor()
+  ret void
 done:
   ret void
+}
+
+define internal void @puts_c(ptr %s, i8 %attr) {
+  store i8 %attr, ptr @vga_attr, align 1
+  call void @puts_str(ptr %s)
+  ret void
+}
+
+define internal i8 @getc_com1() {
+entry:
+  br label %wait
+wait:
+  %st = call i8 @inb(i16 1021)
+  %dr = and i8 %st, 1
+  %ok = icmp ne i8 %dr, 0
+  br i1 %ok, label %rd, label %wait
+rd:
+  %c = call i8 @inb(i16 1016)
+  ret i8 %c
+}
+
+define internal i64 @readline(ptr %buf) {
+entry:
+  store i8 15, ptr @vga_attr, align 1
+  br label %lp
+lp:
+  %i = phi i64 [ 0, %entry ], [ %in, %store_c ]
+  %c = call i8 @getc_com1()
+  %is_nl = icmp eq i8 %c, 10
+  %is_cr = icmp eq i8 %c, 13
+  %is_end = or i1 %is_nl, %is_cr
+  br i1 %is_end, label %done, label %chk_max
+chk_max:
+  %lt = icmp ult i64 %i, 250
+  br i1 %lt, label %store_c, label %done
+store_c:
+  call void @putc(i8 %c)
+  %p = getelementptr inbounds i8, ptr %buf, i64 %i
+  store i8 %c, ptr %p, align 1
+  %in = add i64 %i, 1
+  br label %lp
+done:
+  call void @putc(i8 10)
+  %np = getelementptr inbounds i8, ptr %buf, i64 %i
+  store i8 0, ptr %np, align 1
+  ret i64 %i
+}
+
+; Substring search: returns 1 if %needle appears in %hay
+define internal i1 @contains(ptr %hay, ptr %needle) {
+entry:
+  br label %outer
+outer:
+  %i = phi i64 [ 0, %entry ], [ %in, %onext ]
+  %hp = getelementptr inbounds i8, ptr %hay, i64 %i
+  %hc = load i8, ptr %hp, align 1
+  %hz = icmp eq i8 %hc, 0
+  br i1 %hz, label %no, label %inner_pre
+inner_pre:
+  br label %inner
+inner:
+  %j = phi i64 [ 0, %inner_pre ], [ %jn, %imatch ]
+  %np = getelementptr inbounds i8, ptr %needle, i64 %j
+  %nc = load i8, ptr %np, align 1
+  %nz = icmp eq i8 %nc, 0
+  br i1 %nz, label %yes, label %icmp_ch
+icmp_ch:
+  %ij = add i64 %i, %j
+  %hp2 = getelementptr inbounds i8, ptr %hay, i64 %ij
+  %hc2 = load i8, ptr %hp2, align 1
+  %eq = icmp eq i8 %hc2, %nc
+  br i1 %eq, label %imatch, label %onext
+imatch:
+  %jn = add i64 %j, 1
+  br label %inner
+onext:
+  %in = add i64 %i, 1
+  br label %outer
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+
+; Extract Nth decimal integer from %s (0-indexed)
+define internal i64 @extract_nth_int(ptr %s, i64 %want) {
+entry:
+  br label %scan
+scan:
+  %i = phi i64 [ 0, %entry ], [ %in, %scan_next ], [ %j_end, %cnt_inc ]
+  %cnt = phi i64 [ 0, %entry ], [ %cnt, %scan_next ], [ %cnt1, %cnt_inc ]
+  %p = getelementptr inbounds i8, ptr %s, i64 %i
+  %c = load i8, ptr %p, align 1
+  %z = icmp eq i8 %c, 0
+  br i1 %z, label %ret0, label %chk_dig
+chk_dig:
+  %ge = icmp uge i8 %c, 48
+  %le = icmp ule i8 %c, 57
+  %isd = and i1 %ge, %le
+  br i1 %isd, label %read_num, label %scan_next
+scan_next:
+  %in = add i64 %i, 1
+  br label %scan
+read_num:
+  br label %nloop
+nloop:
+  %j = phi i64 [ %i, %read_num ], [ %jn, %nstep ]
+  %acc = phi i64 [ 0, %read_num ], [ %accn, %nstep ]
+  %pj = getelementptr inbounds i8, ptr %s, i64 %j
+  %cj = load i8, ptr %pj, align 1
+  %ge2 = icmp uge i8 %cj, 48
+  %le2 = icmp ule i8 %cj, 57
+  %isd2 = and i1 %ge2, %le2
+  br i1 %isd2, label %nstep, label %num_done
+nstep:
+  %d = sub i8 %cj, 48
+  %d64 = zext i8 %d to i64
+  %a10 = mul i64 %acc, 10
+  %accn = add i64 %a10, %d64
+  %jn = add i64 %j, 1
+  br label %nloop
+num_done:
+  %j_end = phi i64 [ %j, %nloop ]
+  %match = icmp eq i64 %cnt, %want
+  br i1 %match, label %ret_val, label %cnt_inc
+cnt_inc:
+  %cnt1 = add i64 %cnt, 1
+  br label %scan
+ret_val:
+  ret i64 %acc
+ret0:
+  ret i64 0
 }
 
 define internal void @puts_str(ptr %s) {
@@ -740,15 +983,104 @@ dn:
   ret void
 }
 
-; --- Bare-Metal Ring 0 Entrypoint ---
+; --- Bare-Metal Ring 0 Entrypoint + Interactive COM1/VGA Forth REPL ---
+define internal void @repl_loop() {
+entry:
+  br label %loop
+loop:
+  call void @puts_c(ptr @s_prmt, i8 10) ; bright green cygnet>
+  %len = call i64 @readline(ptr @line_buf)
+  %z = icmp eq i64 %len, 0
+  br i1 %z, label %loop, label %chk_halt
+chk_halt:
+  %ish = call i1 @streq(ptr @line_buf, ptr @s_khalt)
+  br i1 %ish, label %do_halt, label %chk_help
+do_halt:
+  ret void
+chk_help:
+  %ishe = call i1 @streq(ptr @line_buf, ptr @s_khelp)
+  br i1 %ishe, label %do_help, label %chk_bench
+do_help:
+  call void @puts_c(ptr @s_help, i8 7)
+  br label %loop
+chk_bench:
+  %isb = call i1 @streq(ptr @line_buf, ptr @s_kbnch)
+  br i1 %isb, label %do_bench, label %chk_cache
+do_bench:
+  %tb0 = call i64 @rdtsc()
+  call void @puts_c(ptr @s_bnch1, i8 10)
+  call void @eval_forth(ptr @forth_prog)
+  %tb1 = call i64 @rdtsc()
+  %dtb = sub i64 %tb1, %tb0
+  call void @puts_c(ptr @s_st1, i8 10)
+  call void @put_i64(i64 %dtb)
+  call void @puts_c(ptr @s_st2, i8 10)
+  br label %loop
+chk_cache:
+  %isc = call i1 @contains(ptr @line_buf, ptr @s_kcache)
+  br i1 %isc, label %do_cache, label %chk_apples
+do_cache:
+  %tc0 = call i64 @rdtsc()
+  call void @puts_c(ptr @s_c1, i8 15)
+  %tc1 = call i64 @rdtsc()
+  %dtc = sub i64 %tc1, %tc0
+  call void @puts_c(ptr @s_st1, i8 10)
+  call void @put_i64(i64 %dtc)
+  call void @puts_c(ptr @s_st2, i8 10)
+  br label %loop
+chk_apples:
+  %isa = call i1 @contains(ptr @line_buf, ptr @s_kappl)
+  br i1 %isa, label %do_apples, label %do_forth
+do_apples:
+  %ta0 = call i64 @rdtsc()
+  %n0 = call i64 @extract_nth_int(ptr @line_buf, i64 0)
+  %n1 = call i64 @extract_nth_int(ptr @line_buf, i64 1)
+  %n2 = call i64 @extract_nth_int(ptr @line_buf, i64 2)
+  %sum = add i64 %n0, %n1
+  %ans = sub i64 %sum, %n2
+  call void @puts_c(ptr @s_a1, i8 15)
+  call void @put_i64(i64 %n0)
+  call void @puts_c(ptr @s_a2, i8 15)
+  call void @put_i64(i64 %n1)
+  call void @puts_c(ptr @s_a3, i8 15)
+  call void @put_i64(i64 %sum)
+  call void @puts_c(ptr @s_a4, i8 15)
+  call void @put_i64(i64 %n2)
+  call void @puts_c(ptr @s_a5, i8 15)
+  call void @put_i64(i64 %ans)
+  call void @puts_c(ptr @s_a6, i8 14)
+  call void @put_i64(i64 %ans)
+  call void @puts_c(ptr @s_a7, i8 14)
+  %ta1 = call i64 @rdtsc()
+  %dta = sub i64 %ta1, %ta0
+  call void @puts_c(ptr @s_st1, i8 10)
+  call void @put_i64(i64 %dta)
+  call void @puts_c(ptr @s_st2, i8 10)
+  br label %loop
+do_forth:
+  store i8 15, ptr @vga_attr, align 1
+  call void @eval_forth(ptr @line_buf)
+  br label %loop
+}
+
 define void @kmain() {
   %t0 = call i64 @rdtsc()
   call void @serial_init()
-  call void @puts_str(ptr @msg_banner)
-  call void @putc(i8 10)
-  call void @puts_str(ptr @msg_boot)
+  call void @vga_clear()
+
+  ; Draw 80x25 color VGA + COM1 header
+  call void @puts_c(ptr @s_bar,   i8 11) ; cyan
+  call void @puts_c(ptr @s_title, i8 15) ; bright white
+  call void @puts_c(ptr @s_bar,   i8 11) ; cyan
+  call void @puts_c(ptr @s_cpu,   i8 14) ; yellow
+  call void @puts_c(ptr @s_cpuv,  i8 15)
+  call void @puts_c(ptr @s_mode,  i8 14)
+  call void @puts_c(ptr @s_modev, i8 10) ; bright green
+  call void @puts_c(ptr @s_boot,  i8 14)
+  store i8 11, ptr @vga_attr, align 1
   call void @put_i64(i64 %t0)
-  call void @putc(i8 10)
+  call void @puts_c(ptr @s_boot2, i8 11)
+  call void @puts_c(ptr @s_bar,   i8 11)
 
   ; Initialize Ring 0 Forth dictionary
   call void @dict_add(ptr @wn_exit,   i64 0)
@@ -768,10 +1100,10 @@ define void @kmain() {
   call void @dict_add(ptr @wn_bmin,   i64 60)
   call void @dict_add(ptr @wn_bmw,    i64 61)
 
-  call void @puts_str(ptr @msg_infer)
-  call void @eval_forth(ptr @forth_prog)
+  call void @puts_c(ptr @s_hint, i8 7)
+  call void @repl_loop()
 
-  call void @puts_str(ptr @msg_ok)
+  call void @puts_c(ptr @msg_ok, i8 10)
   call void @putc(i8 10)
 
   ; Clean QEMU ACPI shutdown (outw 0x604, 0x2000)

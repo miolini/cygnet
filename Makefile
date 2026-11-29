@@ -80,7 +80,7 @@ phases-x86: $(VECS)
 	$(X86_LD) qemu_x86/forth_vm_x86_64.o -lc $(LIBDIR)/crtn.o -o qemu_x86/forth_jev_x86_64
 
 bench-qemu: phases-x86
-	qemu-system-x86_64 -machine pc -cpu max -m 128M -no-reboot -nographic -monitor none -nic none -kernel phases/02_baremetal_os/forth_os.elf
+	printf "/bench\n/halt\n" | qemu-system-x86_64 -machine pc -cpu max -m 128M -no-reboot -nographic -monitor none -nic none -kernel phases/02_baremetal_os/forth_os.elf
 	qemu-system-x86_64 -machine q35 -cpu max -m 1024 -smp 2 -no-reboot -nographic -monitor none -nic none \
 	  -virtfs local,path="$$PWD",mount_tag=workspace,security_model=none,id=jev \
 	  -kernel qemu_x86/vmlinuz -initrd qemu_x86/initramfs.cpio.gz \
