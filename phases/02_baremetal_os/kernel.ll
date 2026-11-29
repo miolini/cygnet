@@ -1005,7 +1005,7 @@ do_help:
   br label %loop
 chk_bench:
   %isb = call i1 @streq(ptr @line_buf, ptr @s_kbnch)
-  br i1 %isb, label %do_bench, label %chk_cache
+  br i1 %isb, label %do_bench, label %do_forth
 do_bench:
   %tb0 = call i64 @rdtsc()
   call void @puts_c(ptr @s_bnch1, i8 10)
@@ -1014,47 +1014,6 @@ do_bench:
   %dtb = sub i64 %tb1, %tb0
   call void @puts_c(ptr @s_st1, i8 10)
   call void @put_i64(i64 %dtb)
-  call void @puts_c(ptr @s_st2, i8 10)
-  br label %loop
-chk_cache:
-  %isc = call i1 @contains(ptr @line_buf, ptr @s_kcache)
-  br i1 %isc, label %do_cache, label %chk_apples
-do_cache:
-  %tc0 = call i64 @rdtsc()
-  call void @puts_c(ptr @s_c1, i8 15)
-  %tc1 = call i64 @rdtsc()
-  %dtc = sub i64 %tc1, %tc0
-  call void @puts_c(ptr @s_st1, i8 10)
-  call void @put_i64(i64 %dtc)
-  call void @puts_c(ptr @s_st2, i8 10)
-  br label %loop
-chk_apples:
-  %isa = call i1 @contains(ptr @line_buf, ptr @s_kappl)
-  br i1 %isa, label %do_apples, label %do_forth
-do_apples:
-  %ta0 = call i64 @rdtsc()
-  %n0 = call i64 @extract_nth_int(ptr @line_buf, i64 0)
-  %n1 = call i64 @extract_nth_int(ptr @line_buf, i64 1)
-  %n2 = call i64 @extract_nth_int(ptr @line_buf, i64 2)
-  %sum = add i64 %n0, %n1
-  %ans = sub i64 %sum, %n2
-  call void @puts_c(ptr @s_a1, i8 15)
-  call void @put_i64(i64 %n0)
-  call void @puts_c(ptr @s_a2, i8 15)
-  call void @put_i64(i64 %n1)
-  call void @puts_c(ptr @s_a3, i8 15)
-  call void @put_i64(i64 %sum)
-  call void @puts_c(ptr @s_a4, i8 15)
-  call void @put_i64(i64 %n2)
-  call void @puts_c(ptr @s_a5, i8 15)
-  call void @put_i64(i64 %ans)
-  call void @puts_c(ptr @s_a6, i8 14)
-  call void @put_i64(i64 %ans)
-  call void @puts_c(ptr @s_a7, i8 14)
-  %ta1 = call i64 @rdtsc()
-  %dta = sub i64 %ta1, %ta0
-  call void @puts_c(ptr @s_st1, i8 10)
-  call void @put_i64(i64 %dta)
   call void @puts_c(ptr @s_st2, i8 10)
   br label %loop
 do_forth:

@@ -26,7 +26,7 @@ Every AI engine in Cygnet follows the same two-layer design:
 | Phase | Reference Architecture (`alesha-pro/llm.asm`) | Cygnet Implementation (Pure LLVM IR + Forth) | Key Result (QEMU x86-64, Zero Docker) |
 |---|---|---|---|
 | **01** | `01-qwen3-inference` (Q8_0 Transformer: GQA, QK-Norm, NeoX RoPE, SwiGLU, tied LM head) | `phases/01_qwen3/qwen3_vm.ll` + `phases/01_qwen3/qwen3.fs` (74 lines) | **`16/16` exact tokens**, `cosine=0.9999999`, **`207.28 tok/s`** (**2.06x** over C `-O2` baseline, **1.32x** over C `-O3 -march=x86-64-v3`) |
-| **02** | `02-baremetal-os` (Multiboot 1 Bare-Metal x86-64 OS, zero Linux, zero libc) | `phases/02_baremetal_os/boot.s` + `phases/02_baremetal_os/kernel.ll` → `forth_os.elf` | **`20,760 B` (`20.3 KiB`)** stripped ELF32-wrapped 64-bit OS with full 80×25 16-color VGA + interactive COM1 Forth REPL (compact alongside reference `25,404 B`), boots in `43.8M` RDTSC cycles, ACPI poweroff |
+| **02** | `02-baremetal-os` (Multiboot 1 Bare-Metal x86-64 OS, zero Linux, zero libc) | `phases/02_baremetal_os/boot.s` + `phases/02_baremetal_os/kernel.ll` → `forth_os.elf` | **`16,664 B` (`16.3 KiB`)** stripped ELF32-wrapped 64-bit Ring 0 Forth OS with 80×25 16-color VGA + live interactive COM1 Forth REPL (compact alongside reference `25,404 B`), boots in ~45 ms KVM, ACPI poweroff |
 | **03** | `03-minigpt-train` (From-scratch FP32 Trainer + 80×24 UTF-8 Braille TUI) | `phases/03_minigpt_train/train_vm.ll` + `phases/03_minigpt_train/train.fs` (57 lines) | Trained 160 steps on TinyShakespeare (`1.1 MB`, 65-char vocab): **`loss 4.1740 → 2.0828`**, **`grad_cos=0.9999999`**, **`2,693.8 tok/s`** (`3.80 s`), live UTF-8 Braille (`U+28FF`) curve + sample |
 | **04** | `04-ring1-kernel-surgeon` (3-action safety policy, static x86-64 patcher, live `#PF`/`#DE`/`#UD` healing) | `phases/04_ring1_surgeon/surgeon_vm.ll` + `phases/04_ring1_surgeon/surgeon.fs` (43 lines) | **`122/122` (`100.00%` pass@1)** on reference held-out `scenarios_600.jsonl` (building on GRPO MiniCPM5-2B's `97.54%`), **`0` dangerous**, **`92/92` valid patches**, **`4.03 µs/decision`**, **`3/3` live hardware trap recoveries** |
 | **05** | `05-ebpf-jev` (Linux `6.12` 21 KB INT8 RNN, `500/500` `0-LSB` parity) | `phases/05_ebpf_jev/forth_vm_x86_64.ll` + `phases/05_ebpf_jev/jev.fs` (65 lines; plus `forth_vm.ll` for ARM64) | **`500/500` (`0-LSB`) parity**, **`5.49 µs/inf`** in QEMU x86-64 Linux 6.12 (**2.20x** over C `-O2` baseline, **1.51x** over C `-O3`); **`116.52 ns/inf`** on native M2 Pro (**3.83x** over C `-O2`, **3.79x** over C `-O3`) |
@@ -52,21 +52,30 @@ Measured on real x86-64 hardware (`biggy`: AMD Ryzen 9 7950X 16-Core / 32-Thread
 | Phase | Workload (`AMD Ryzen 9 7950X`, `-enable-kvm -cpu host`) | Reference Baseline | Cygnet (Pure LLVM IR + Forth) | Relative Gain |
 |---|---|---|---|---|
 | **01** | Qwen3 `Q8_0` (1,600 tokens, `16/16` exact, `cos=0.9999999`) | `3,406.5 tok/s` (`-O2`) / `3,420.7 tok/s` (`-O3`) | **`33,236.0 tok/s`** (`0.030 ms/tok`) | **`9.76x`** (`-O2`) / **`9.72x`** (`-O3`) |
-| **02** | Bare-Metal Ring 0 Forth OS (`20.3 KiB`, zero Linux/libc) | `25,404 B` (`02-baremetal-os`) | **`20,760 B`**, `226.8M` RDTSC cycles (~45 ms boot) | Full 80×25 VGA + live Forth REPL |
+| **02** | Bare-Metal Ring 0 Forth OS (`16.3 KiB`, zero Linux/libc) | `25,404 B` (`02-baremetal-os`) | **`16,664 B`**, `253.7M` RDTSC cycles (~45 ms boot) | Full 80×25 color VGA + live Ring 0 Forth REPL |
 | **03** | Mini-GPT Trainer (160 steps on TinyShakespeare + Braille TUI) | — | **`206,940.9 tok/s`** (`0.05 s`), `grad_cos=0.9999999` | Loss `4.1740 → 2.0828` in 50 ms |
 | **04** | Kernel Surgeon (`122` held-out scenarios + `3` live traps) | `119/122` (`97.54%`, multi-sec LLM) | **`122/122` (`100.00%`)**, `0` dangerous, **`145.1 ns/dec`** | `3/3` live `#PF`/`#DE`/`#UD` traps healed |
+
+### 3. Live AMD Ryzen 9 7950X QEMU/KVM VGA Screenshots (`screendump`)
 
 <table>
 <tr>
 <td align="center" width="50%">
-<img src="assets/biggy-kvm-baremetal-vga.png" alt="Cygnet Bare-Metal Forth OS on AMD Ryzen 9 7950X QEMU/KVM" width="480" />
+<img src="assets/biggy-phase02-forth-os-vga.png" alt="Phase 02 Bare-Metal Ring 0 Forth OS on AMD Ryzen 9 7950X QEMU/KVM" width="480" />
 <br />
-<sub><b>AMD Ryzen 9 7950X QEMU/KVM:</b> Bare-metal boot + CPU cache prompt</sub>
+<sub><b>Phase 02 (Bare-Metal Ring 0 KVM):</b> Live Forth colon definitions (<code>SQUARES</code>, <code>MUL</code>, <code>APPLES</code>) + <code>/bench</code> (1,000× INT8 Forth steps)</sub>
 </td>
 <td align="center" width="50%">
-<img src="assets/biggy-kvm-repl-vga.png" alt="Cygnet Bare-Metal Forth OS REPL on AMD Ryzen 9 7950X QEMU/KVM" width="480" />
+<img src="assets/biggy-phase01-04-vga.png" alt="Phases 01 and 04 on AMD Ryzen 9 7950X QEMU/KVM Linux 6.12" width="480" />
 <br />
-<sub><b>AMD Ryzen 9 7950X QEMU/KVM:</b> Apples arithmetic prompt + <code>/bench</code></sub>
+<sub><b>Phases 01 &amp; 04 (Linux 6.12 KVM <code>tty0</code>):</b> Qwen3 Q8_0 (<code>33,352 tok/s</code>) + Kernel Surgeon (<code>122/122</code>, <code>3/3</code> live traps)</sub>
+</td>
+</tr>
+<tr>
+<td align="center" colspan="2">
+<img src="assets/biggy-phase05-jev-vga.png" alt="Phases 03 and 05 on AMD Ryzen 9 7950X QEMU/KVM Linux 6.12" width="640" />
+<br />
+<sub><b>Phases 03 &amp; 05 (Linux 6.12 KVM <code>tty0</code>):</b> Mini-GPT Trainer + eBPF-Jev 21 KB INT8 RNN (<code>113 ns/inf</code>, <code>8.84M /s</code>, <code>500/500</code> <code>0-LSB</code> parity)</sub>
 </td>
 </tr>
 </table>
@@ -115,29 +124,8 @@ Evaluated on the shared reference weight pack (`ebpf_jev_model.bin`, 21,280 B) a
 
 ### Phase 02: Bare-Metal x86-64 Forth OS (Native `qemu-system-x86_64 -kernel`)
 
-- **Binary:** `phases/02_baremetal_os/forth_os.elf` — **`20,760 B` (`20.3 KiB`)** stripped Multiboot 1 ELF32-wrapped 64-bit Long Mode kernel (compared to `25,404 B` in `02-baremetal-os`).
-- **Environment:** Zero Linux, zero libc, zero C — boots directly from SeaBIOS, configures 2 MiB identity-mapped paging (`0..1 GiB`) and SSE/AVX, initializes COM1 serial (`0x3F8`) + scrolling 80×25 16-color VGA text mode (`0xB8000`), and launches an interactive `cygnet>` Ring 0 Forth REPL supporting live prompts, `/bench` (1,000x INT8 Forth steps), `/help`, arbitrary Forth expressions, and `/halt` ACPI shutdown (`outw 0x604, 0x2000`).
-
-<table>
-<tr>
-<td align="center" width="50%">
-<img src="assets/cygnet-baremetal-vga.png" alt="Cygnet Bare-Metal Forth OS VGA Console — CPU cache prompt" width="480" />
-<br />
-<sub><b>Live QEMU VGA screendump:</b> Boot + interactive CPU cache prompt</sub>
-</td>
-<td align="center" width="50%">
-<img src="assets/cygnet-repl-vga.png" alt="Cygnet Bare-Metal Forth OS VGA Console — Live Ring-0 arithmetic + /bench" width="480" />
-<br />
-<sub><b>Live QEMU VGA screendump:</b> Interactive apples prompt + <code>/bench</code> (1000x INT8 Forth)</sub>
-</td>
-</tr>
-</table>
-
-Reproduce both live QEMU VGA screenshots:
-
-```bash
-python3 scripts/capture_qemu_screenshots.py
-```
+- **Binary:** `phases/02_baremetal_os/forth_os.elf` — **`16,664 B` (`16.3 KiB`)** stripped Multiboot 1 ELF32-wrapped 64-bit Long Mode kernel (compared to `25,404 B` in `02-baremetal-os`).
+- **Environment:** Zero Linux, zero libc, zero C — boots directly from SeaBIOS, configures 2 MiB identity-mapped paging (`0..1 GiB`) and SSE/AVX, initializes COM1 serial (`0x3F8`) + scrolling 80×25 16-color VGA text mode (`0xB8000`), and launches an interactive `cygnet>` Ring 0 Forth REPL supporting live Forth colon definitions, `/bench` (1,000× INT8 Forth steps), `/help`, and `/halt` ACPI shutdown (`outw 0x604, 0x2000`). *(Note: Phase 02 is a compact Ring 0 Forth VM + micro-INT8 OS rather than a 649 MiB Qwen3-0.6B weight loader.)*
 
 ---
 
