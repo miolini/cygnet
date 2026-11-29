@@ -33,7 +33,47 @@ Every AI engine in Cygnet follows the same two-layer design:
 
 ---
 
-## Detailed Benchmark Results
+## Hardware x86-64 QEMU/KVM Benchmarks (`AMD Ryzen 9 7950X`, `-enable-kvm -cpu host`)
+
+Measured on real x86-64 hardware (`biggy`: AMD Ryzen 9 7950X 16-Core / 32-Thread, AVX2+FMA+F16C+AVX-512, NixOS host) running hardware-accelerated QEMU/KVM (`-enable-kvm -cpu host`) with Debian trixie **Linux `6.12.117+deb13-amd64`** (`lsm=...,bpf`) and bare-metal Ring 0:
+
+### 1. Phase 05 — Linux `6.12` eBPF-Jev 21 KB INT8 RNN (3 interleaved trials × 100,000 infs = 300,000 / impl)
+
+| Implementation (`x86_64-linux-gnu`, KVM) | Parity (0-LSB) | Avg (ns) | p50 (ns) | p95 (ns) | p99 (ns) | Throughput | Rel. to C `-O2` | Rel. to C `-O3` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Reference C (`-O2`, default Makefile) | `500/500` | `362.00` | `361` | `691` | `801` | `2,762,421 /s` | `1.00x` | `1.78x` |
+| Reference C (`-O3 -march=x86-64-v3`) | `500/500` | `644.56` | `591` | `811` | `1,002` | `1,551,434 /s` | `0.56x` | `1.00x` |
+| **Cygnet: Pure LLVM IR (AVX2) + Forth** | **`500/500`** | **`114.03`** | **`111`** | **`151`** | **`180`** | **`8,769,371 /s`** | **`3.17x`** | **`5.65x`** |
+
+*(Best trial: `112.02 ns/inf` = `8.93M inf/s`, `p99=161 ns`; shared anti-DCE checksum `sink=7437370` across all 300,000 inferences.)*
+
+### 2. Phases 01, 02, 03, 04 on AMD Ryzen 9 7950X QEMU/KVM
+
+| Phase | Workload (`AMD Ryzen 9 7950X`, `-enable-kvm -cpu host`) | Reference Baseline | Cygnet (Pure LLVM IR + Forth) | Relative Gain |
+|---|---|---|---|---|
+| **01** | Qwen3 `Q8_0` (1,600 tokens, `16/16` exact, `cos=0.9999999`) | `3,406.5 tok/s` (`-O2`) / `3,420.7 tok/s` (`-O3`) | **`33,236.0 tok/s`** (`0.030 ms/tok`) | **`9.76x`** (`-O2`) / **`9.72x`** (`-O3`) |
+| **02** | Bare-Metal Ring 0 Forth OS (`20.3 KiB`, zero Linux/libc) | `25,404 B` (`02-baremetal-os`) | **`20,760 B`**, `226.8M` RDTSC cycles (~45 ms boot) | Full 80×25 VGA + live Forth REPL |
+| **03** | Mini-GPT Trainer (160 steps on TinyShakespeare + Braille TUI) | — | **`206,940.9 tok/s`** (`0.05 s`), `grad_cos=0.9999999` | Loss `4.1740 → 2.0828` in 50 ms |
+| **04** | Kernel Surgeon (`122` held-out scenarios + `3` live traps) | `119/122` (`97.54%`, multi-sec LLM) | **`122/122` (`100.00%`)**, `0` dangerous, **`145.1 ns/dec`** | `3/3` live `#PF`/`#DE`/`#UD` traps healed |
+
+<table>
+<tr>
+<td align="center" width="50%">
+<img src="assets/biggy-kvm-baremetal-vga.png" alt="Cygnet Bare-Metal Forth OS on AMD Ryzen 9 7950X QEMU/KVM" width="480" />
+<br />
+<sub><b>AMD Ryzen 9 7950X QEMU/KVM:</b> Bare-metal boot + CPU cache prompt</sub>
+</td>
+<td align="center" width="50%">
+<img src="assets/biggy-kvm-repl-vga.png" alt="Cygnet Bare-Metal Forth OS REPL on AMD Ryzen 9 7950X QEMU/KVM" width="480" />
+<br />
+<sub><b>AMD Ryzen 9 7950X QEMU/KVM:</b> Apples arithmetic prompt + <code>/bench</code></sub>
+</td>
+</tr>
+</table>
+
+---
+
+## Detailed Benchmark Results (macOS Host: QEMU x86-64 TCG & Native Apple M2 Pro)
 
 ### Phase 05: Linux `6.12` eBPF-Jev (`21,280 B` INT8 Recurrent Neural Network)
 
