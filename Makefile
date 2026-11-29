@@ -6,7 +6,8 @@ OBJCOPY  := $(LLVM_BIN)/llvm-objcopy
 
 SYSROOT  := qemu_x86/sysroot
 LIBDIR   := $(SYSROOT)/usr/lib/x86_64-linux-gnu
-X86_LD   := ld.lld -m elf_x86_64 --dynamic-linker=/lib64/ld-linux-x86-64.so.2 -L$(LIBDIR) $(LIBDIR)/crt1.o $(LIBDIR)/crti.o
+X86_LD   := ld.lld -m elf_x86_64 -s --gc-sections --dynamic-linker=/lib64/ld-linux-x86-64.so.2 -L$(LIBDIR) $(LIBDIR)/crt1.o $(LIBDIR)/crti.o
+X86_LLC  := $(LLC) -mtriple=x86_64-unknown-linux-gnu -mcpu=x86-64-v3 -O3 -function-sections -data-sections -filetype=obj
 X86_INC  := -isystem $(SYSROOT)/usr/include -isystem $(SYSROOT)/usr/include/x86_64-linux-gnu
 
 MODEL    := reference/llm.asm/05-ebpf-jev/ml/out/ebpf_jev_model.bin
@@ -30,10 +31,10 @@ phases/05_ebpf_jev/forth_vm.bc: phases/05_ebpf_jev/forth_vm.ll
 	$(OPT) -O3 $< -o $@
 
 phases/05_ebpf_jev/forth_vm.o: phases/05_ebpf_jev/forth_vm.bc
-	$(LLC) -mcpu=apple-m2 -O3 -filetype=obj $< -o $@
+	$(LLC) -mcpu=apple-m2 -O3 -function-sections -data-sections -filetype=obj $< -o $@
 
 phases/05_ebpf_jev/forth_jev: phases/05_ebpf_jev/forth_vm.o
-	$(CLANG) $< -o $@
+	$(CLANG) -Wl,-dead_strip $< -o $@ && strip $@
 
 bench: all
 	python3 bench/run_benchmark.py --iters $(ITERS)
@@ -48,9 +49,14 @@ phases-x86: $(VECS)
 	python3 qemu_x86/fetch_and_build_vm.py
 	python3 phases/01_qwen3/gen_qwen3.py
 	python3 phases/04_ring1_surgeon/pack_scenarios.py
+	# Minify Forth programs (strip comments + extra whitespace) for compact deployment
+	python3 scripts/minify_forth.py phases/01_qwen3/qwen3.fs data/min/qwen3.fs
+	python3 scripts/minify_forth.py phases/03_minigpt_train/train.fs data/min/train.fs
+	python3 scripts/minify_forth.py phases/04_ring1_surgeon/surgeon.fs data/min/surgeon.fs
+	python3 scripts/minify_forth.py phases/05_ebpf_jev/jev.fs data/min/jev.fs
 	# Phase 01: Qwen3 Q8_0 (Pure LLVM IR + Forth vs Ref C -O2/-O3)
 	$(OPT) -O3 phases/01_qwen3/qwen3_vm.ll -o phases/01_qwen3/qwen3_vm.bc
-	$(LLC) -mtriple=x86_64-unknown-linux-gnu -mcpu=x86-64-v3 -O3 -filetype=obj phases/01_qwen3/qwen3_vm.bc -o phases/01_qwen3/qwen3_vm.o
+	$(X86_LLC) phases/01_qwen3/qwen3_vm.bc -o phases/01_qwen3/qwen3_vm.o
 	$(X86_LD) phases/01_qwen3/qwen3_vm.o -lm -lc $(LIBDIR)/crtn.o -o phases/01_qwen3/qwen3_forth_x86_64
 	$(CLANG) --target=x86_64-linux-gnu -O2 -fno-pie $(X86_INC) -c phases/01_qwen3/ref_qwen3.c -o phases/01_qwen3/ref_qwen3_O2.o
 	$(X86_LD) phases/01_qwen3/ref_qwen3_O2.o -lm -lc $(LIBDIR)/crtn.o -o phases/01_qwen3/ref_qwen3_O2
@@ -64,11 +70,11 @@ phases-x86: $(VECS)
 	$(OBJCOPY) -O elf32-i386 --strip-all phases/02_baremetal_os/forth_os64.elf phases/02_baremetal_os/forth_os.elf
 	# Phase 03: Mini-GPT Trainer + Braille TUI (Pure LLVM IR + Forth)
 	$(OPT) -O3 phases/03_minigpt_train/train_vm.ll -o phases/03_minigpt_train/train_vm.bc
-	$(LLC) -mtriple=x86_64-unknown-linux-gnu -mcpu=x86-64-v3 -O3 -filetype=obj phases/03_minigpt_train/train_vm.bc -o phases/03_minigpt_train/train_vm.o
+	$(X86_LLC) phases/03_minigpt_train/train_vm.bc -o phases/03_minigpt_train/train_vm.o
 	$(X86_LD) phases/03_minigpt_train/train_vm.o -lm -lc $(LIBDIR)/crtn.o -o phases/03_minigpt_train/train_forth_x86_64
 	# Phase 04: Ring -1 Kernel Surgeon + Live #PF/#DE/#UD Patching (Pure LLVM IR + Forth)
 	$(OPT) -O3 phases/04_ring1_surgeon/surgeon_vm.ll -o phases/04_ring1_surgeon/surgeon_vm.bc
-	$(LLC) -mtriple=x86_64-unknown-linux-gnu -mcpu=x86-64-v3 -O3 -filetype=obj phases/04_ring1_surgeon/surgeon_vm.bc -o phases/04_ring1_surgeon/surgeon_vm.o
+	$(X86_LLC) phases/04_ring1_surgeon/surgeon_vm.bc -o phases/04_ring1_surgeon/surgeon_vm.o
 	$(X86_LD) phases/04_ring1_surgeon/surgeon_vm.o -lc $(LIBDIR)/crtn.o -o phases/04_ring1_surgeon/surgeon_forth_x86_64
 	# Phase 05: Linux 6.12 eBPF-Jev 21 KB INT8 RNN (Pure LLVM IR + Forth vs Ref C -O2/-O3)
 	$(CLANG) --target=x86_64-linux-gnu -O2 -fno-pie $(X86_INC) -c bench/ref_jev.c -o qemu_x86/ref_jev_O2.o
@@ -76,7 +82,7 @@ phases-x86: $(VECS)
 	$(CLANG) --target=x86_64-linux-gnu -O3 -march=x86-64-v3 -fno-pie $(X86_INC) -c bench/ref_jev.c -o qemu_x86/ref_jev_O3.o
 	$(X86_LD) qemu_x86/ref_jev_O3.o -lc $(LIBDIR)/crtn.o -o qemu_x86/ref_jev_O3
 	$(OPT) -O3 phases/05_ebpf_jev/forth_vm_x86_64.ll -o qemu_x86/forth_vm_x86_64.bc
-	$(LLC) -mtriple=x86_64-unknown-linux-gnu -mcpu=x86-64-v3 -O3 -filetype=obj qemu_x86/forth_vm_x86_64.bc -o qemu_x86/forth_vm_x86_64.o
+	$(X86_LLC) qemu_x86/forth_vm_x86_64.bc -o qemu_x86/forth_vm_x86_64.o
 	$(X86_LD) qemu_x86/forth_vm_x86_64.o -lc $(LIBDIR)/crtn.o -o qemu_x86/forth_jev_x86_64
 
 bench-qemu: phases-x86

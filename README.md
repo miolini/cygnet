@@ -211,17 +211,18 @@ Evaluated on the exact **122 held-out unseen test scenarios** from `reference/ll
 
 ---
 
-### Forth Factorization Impact
+### Forth Factorization & Stripped Binary Footprint
 
-Applying *Thinking Forth* factorization (`+!`, pointer-stepping loops, stack-kept accumulators, short single-purpose words) alongside `LIT <k> +` → `OP_ADD_LIT <k>` peephole fusion cut Forth source size by **51%** while improving runtime latency across every phase:
+Applying *Thinking Forth* factorization, `LIT <k> +` → `OP_ADD_LIT <k>` peephole fusion, `+!`, an `O(1)` 32-bit FNV-1a hashed dictionary (removing the 16 KB `@dict_names` table), zero-copy KV-cache writes, fused `SGEMM+SiLU`, build-time comment/whitespace minification (`scripts/minify_forth.py`), and `-s --gc-sections` stripping cut total packaged Forth code by **59.3%** and shrunk compiled x86-64 ELFs down to **14.6–34.1 KiB**:
 
-| Forth Program | Before | After Factorization | Reduction |
+| Phase | Stripped x86-64 ELF | Forth Source (Original → Factored → Minified) | Total Packaged Size |
 |---|---:|---:|---:|
-| `phases/05_ebpf_jev/jev.fs` | 135 lines (3,572 B) | **65 lines (1,841 B)** | `-51.9%` lines |
-| `phases/01_qwen3/qwen3.fs` | 139 lines (4,324 B) | **74 lines (2,369 B)** | `-46.8%` lines |
-| `phases/03_minigpt_train/train.fs` | 113 lines (4,048 B) | **57 lines (1,973 B)** | `-49.6%` lines |
-| `phases/04_ring1_surgeon/surgeon.fs` | 103 lines (3,037 B) | **43 lines (1,159 B)** | `-58.3%` lines |
-| **Total** | **490 lines (14,981 B)** | **239 lines (7,342 B)** | **`-51.2%` lines / `-51.0%` bytes** |
+| **Phase 01** (`qwen3`) | **`19,712 B`** | `4,324 B` → `2,291 B` → **`1,882 B`** (`-56.5%`) | **`21,594 B`** |
+| **Phase 02** (`forth_os`) | **`16,664 B`** | embedded Ring 0 Forth | **`16,664 B`** |
+| **Phase 03** (`train`) | **`34,888 B`** | `4,048 B` → `1,950 B` → **`1,683 B`** (`-58.4%`) | **`36,571 B`** |
+| **Phase 04** (`surgeon`) | **`16,136 B`** | `3,037 B` → `1,157 B` → **`902 B`** (`-70.3%`) | **`17,038 B`** |
+| **Phase 05** (`ebpf_jev`) | **`14,912 B`** | `3,572 B` → `1,839 B` → **`1,522 B`** (`-57.4%`) | **`16,434 B`** |
+| **Total Packaged `.fs`** | — | `14,981 B` → `7,237 B` → **`5,989 B`** (**`-60.0%`**) | — |
 
 ---
 

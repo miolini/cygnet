@@ -56,23 +56,23 @@ declare <16 x i32> @llvm.smax.v16i32(<16 x i32>, <16 x i32>)
 declare <16 x i32> @llvm.smin.v16i32(<16 x i32>, <16 x i32>)
 
 ; --- Global VM state ---
-@dstack      = internal global [1024 x i64] zeroinitializer, align 16
-@rstack      = internal global [1024 x i64] zeroinitializer, align 16
-@lstack      = internal global [512 x i64] zeroinitializer, align 16
-@code        = internal global [65536 x i64] zeroinitializer, align 16
+@dstack      = internal global [256 x i64] zeroinitializer, align 16
+@rstack      = internal global [256 x i64] zeroinitializer, align 16
+@lstack      = internal global [128 x i64] zeroinitializer, align 16
+@code        = internal global [4096 x i64] zeroinitializer, align 16
 @here        = internal global i64 0, align 8
 @dstack_sp   = internal global i64 0, align 8
 
-@dict_names  = internal global [512 x [32 x i8]] zeroinitializer, align 16
-@dict_ops    = internal global [512 x i64] zeroinitializer, align 16
-@dict_kind   = internal global [512 x i8] zeroinitializer, align 16
+@dict_hash   = internal global [256 x i32] zeroinitializer, align 16
+@dict_ops    = internal global [256 x i64] zeroinitializer, align 16
+@dict_kind   = internal global [256 x i8] zeroinitializer, align 16
 @dict_count  = internal global i64 0, align 8
 
 @cstack      = internal global [256 x i64] zeroinitializer, align 16
 @csp         = internal global i64 0, align 8
 @compiling   = internal global i64 0, align 8
 
-@user_mem    = internal global [65536 x i8] zeroinitializer, align 16
+@user_mem    = internal global [4096 x i8] zeroinitializer, align 16
 @user_here   = internal global i64 0, align 8
 
 @tok_buf     = internal global [64 x i8] zeroinitializer, align 16
@@ -171,6 +171,7 @@ declare <16 x i32> @llvm.smin.v16i32(<16 x i32>, <16 x i32>)
 @wn_embfwd     = private unnamed_addr constant [14 x i8] c"V-CTX-EMB-FWD\00"
 @wn_embbwd     = private unnamed_addr constant [14 x i8] c"V-CTX-EMB-BWD\00"
 @wn_sgemm_nt   = private unnamed_addr constant [11 x i8] c"V-SGEMM-NT\00"
+@wn_sgemm_nts  = private unnamed_addr constant [16 x i8] c"V-SGEMM-NT-SILU\00"
 @wn_sgemm_tn   = private unnamed_addr constant [11 x i8] c"V-SGEMM-TN\00"
 @wn_sgemm_nn   = private unnamed_addr constant [11 x i8] c"V-SGEMM-NN\00"
 @wn_silufwd    = private unnamed_addr constant [11 x i8] c"V-SILU-FWD\00"
@@ -882,6 +883,103 @@ dn:
   ret void
 }
 
+
+; V-SGEMM-NT-SILU: Fused 4-col-blocked AVX2+FMA C_z = A @ B^T and C_h = silu(C_z) in one register epilogue!
+define internal void @kern_sgemm_nt_silu(ptr noalias readonly %A, ptr noalias readonly %B, ptr noalias writeonly %Cz, ptr noalias writeonly %Ch, i64 %M, i64 %N, i64 %K) {
+entry:
+  br label %mloop
+mloop:
+  %m = phi i64 [ 0, %entry ], [ %mn, %mend ]
+  %ao = mul i64 %m, %K
+  %co = mul i64 %m, %N
+  br label %nloop
+nloop:
+  %n = phi i64 [ 0, %mloop ], [ %n4, %k4store ]
+  %n_done = icmp sge i64 %n, %N
+  br i1 %n_done, label %mend, label %k4_pre
+k4_pre:
+  %bo0 = mul i64 %n, %K
+  %bo1 = add i64 %bo0, %K
+  %bo2 = add i64 %bo1, %K
+  %bo3 = add i64 %bo2, %K
+  br label %k4loop
+k4loop:
+  %k = phi i64 [ 0, %k4_pre ], [ %kn, %k4loop ]
+  %c0 = phi <8 x float> [ zeroinitializer, %k4_pre ], [ %c0n, %k4loop ]
+  %c1 = phi <8 x float> [ zeroinitializer, %k4_pre ], [ %c1n, %k4loop ]
+  %c2 = phi <8 x float> [ zeroinitializer, %k4_pre ], [ %c2n, %k4loop ]
+  %c3 = phi <8 x float> [ zeroinitializer, %k4_pre ], [ %c3n, %k4loop ]
+  %ak = add i64 %ao, %k
+  %ap = getelementptr inbounds float, ptr %A, i64 %ak
+  %av = load <8 x float>, ptr %ap, align 4
+  %bk0 = add i64 %bo0, %k
+  %bk1 = add i64 %bo1, %k
+  %bk2 = add i64 %bo2, %k
+  %bk3 = add i64 %bo3, %k
+  %bp0 = getelementptr inbounds float, ptr %B, i64 %bk0
+  %bp1 = getelementptr inbounds float, ptr %B, i64 %bk1
+  %bp2 = getelementptr inbounds float, ptr %B, i64 %bk2
+  %bp3 = getelementptr inbounds float, ptr %B, i64 %bk3
+  %bv0 = load <8 x float>, ptr %bp0, align 4
+  %bv1 = load <8 x float>, ptr %bp1, align 4
+  %bv2 = load <8 x float>, ptr %bp2, align 4
+  %bv3 = load <8 x float>, ptr %bp3, align 4
+  %c0n = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %av, <8 x float> %bv0, <8 x float> %c0)
+  %c1n = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %av, <8 x float> %bv1, <8 x float> %c1)
+  %c2n = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %av, <8 x float> %bv2, <8 x float> %c2)
+  %c3n = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %av, <8 x float> %bv3, <8 x float> %c3)
+  %kn = add nuw nsw i64 %k, 8
+  %kd = icmp eq i64 %kn, %K
+  br i1 %kd, label %k4store, label %k4loop
+k4store:
+  %s0 = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %c0n)
+  %s1 = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %c1n)
+  %s2 = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %c2n)
+  %s3 = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %c3n)
+  %ci0 = add i64 %co, %n
+  %zp0 = getelementptr inbounds float, ptr %Cz, i64 %ci0
+  %zp1 = getelementptr inbounds float, ptr %zp0, i64 1
+  %zp2 = getelementptr inbounds float, ptr %zp0, i64 2
+  %zp3 = getelementptr inbounds float, ptr %zp0, i64 3
+  store float %s0, ptr %zp0, align 4
+  store float %s1, ptr %zp1, align 4
+  store float %s2, ptr %zp2, align 4
+  store float %s3, ptr %zp3, align 4
+  ; Fused SiLU while s0..s3 are hot in registers!
+  %ns0 = fneg float %s0
+  %e0 = call float @expf(float %ns0)
+  %d0 = fadd float 1.0, %e0
+  %h0 = fdiv float %s0, %d0
+  %ns1 = fneg float %s1
+  %e1 = call float @expf(float %ns1)
+  %d1 = fadd float 1.0, %e1
+  %h1 = fdiv float %s1, %d1
+  %ns2 = fneg float %s2
+  %e2 = call float @expf(float %ns2)
+  %d2 = fadd float 1.0, %e2
+  %h2 = fdiv float %s2, %d2
+  %ns3 = fneg float %s3
+  %e3 = call float @expf(float %ns3)
+  %d3 = fadd float 1.0, %e3
+  %h3 = fdiv float %s3, %d3
+  %hp0 = getelementptr inbounds float, ptr %Ch, i64 %ci0
+  %hp1 = getelementptr inbounds float, ptr %hp0, i64 1
+  %hp2 = getelementptr inbounds float, ptr %hp0, i64 2
+  %hp3 = getelementptr inbounds float, ptr %hp0, i64 3
+  store float %h0, ptr %hp0, align 4
+  store float %h1, ptr %hp1, align 4
+  store float %h2, ptr %hp2, align 4
+  store float %h3, ptr %hp3, align 4
+  %n4 = add nuw nsw i64 %n, 4
+  br label %nloop
+mend:
+  %mn = add nuw nsw i64 %m, 1
+  %md = icmp eq i64 %mn, %M
+  br i1 %md, label %dn, label %mloop
+dn:
+  ret void
+}
+
 ; V-SGEMM-TN: C[M, N] = A[K, M]^T @ B[K, N]  (AVX2+FMA, N multiple of 8)
 define internal void @kern_sgemm_tn(ptr noalias readonly %A, ptr noalias readonly %B, ptr noalias writeonly %C, i64 %M, i64 %N, i64 %K) {
 entry:
@@ -1472,34 +1570,40 @@ ret_false:
   ret i1 false
 }
 
-; Register word (name, opcode, kind: 0=op, 1=inline-constant) in dictionary
-define internal void @dict_add_kind(ptr %name, i64 %op, i8 %kind) {
+; Case-insensitive 32-bit FNV-1a hash for O(1)-compare compact dictionary (replaces 16 KB @dict_names)
+define internal i32 @fnv1a_ci(ptr %s) {
 entry:
+  br label %lp
+lp:
+  %i = phi i64 [ 0, %entry ], [ %in, %step ]
+  %h = phi i32 [ -2128831035, %entry ], [ %hn, %step ]
+  %p = getelementptr inbounds i8, ptr %s, i64 %i
+  %c = load i8, ptr %p, align 1
+  %z = icmp eq i8 %c, 0
+  br i1 %z, label %dn, label %step
+step:
+  %lo = icmp uge i8 %c, 97
+  %hi = icmp ule i8 %c, 122
+  %is = and i1 %lo, %hi
+  %cu = sub i8 %c, 32
+  %u8 = select i1 %is, i8 %cu, i8 %c
+  %u32 = zext i8 %u8 to i32
+  %x = xor i32 %h, %u32
+  %hn = mul i32 %x, 16777619
+  %in = add nuw nsw i64 %i, 1
+  br label %lp
+dn:
+  ret i32 %h
+}
+
+define internal void @dict_add_kind(ptr %name, i64 %op, i8 %kind) {
   %cnt = load i64, ptr @dict_count, align 8
-  %dst = getelementptr inbounds [512 x [32 x i8]], ptr @dict_names, i64 0, i64 %cnt, i64 0
-  br label %copy
-
-copy:
-  %i = phi i64 [ 0, %entry ], [ %i.next, %copy_cont ]
-  %sp = getelementptr inbounds i8, ptr %name, i64 %i
-  %ch = load i8, ptr %sp, align 1
-  %dp = getelementptr inbounds i8, ptr %dst, i64 %i
-  store i8 %ch, ptr %dp, align 1
-  %is_nul = icmp eq i8 %ch, 0
-  %is_max = icmp eq i64 %i, 31
-  %done = or i1 %is_nul, %is_max
-  br i1 %done, label %finish, label %copy_cont
-
-copy_cont:
-  %i.next = add nuw nsw i64 %i, 1
-  br label %copy
-
-finish:
-  %last = getelementptr inbounds i8, ptr %dst, i64 31
-  store i8 0, ptr %last, align 1
-  %opp = getelementptr inbounds [512 x i64], ptr @dict_ops, i64 0, i64 %cnt
+  %h = call i32 @fnv1a_ci(ptr %name)
+  %hp = getelementptr inbounds [256 x i32], ptr @dict_hash, i64 0, i64 %cnt
+  store i32 %h, ptr %hp, align 4
+  %opp = getelementptr inbounds [256 x i64], ptr @dict_ops, i64 0, i64 %cnt
   store i64 %op, ptr %opp, align 8
-  %kp = getelementptr inbounds [512 x i8], ptr @dict_kind, i64 0, i64 %cnt
+  %kp = getelementptr inbounds [256 x i8], ptr @dict_kind, i64 0, i64 %cnt
   store i8 %kind, ptr %kp, align 1
   %cnt.next = add nuw nsw i64 %cnt, 1
   store i64 %cnt.next, ptr @dict_count, align 8
@@ -1511,27 +1615,26 @@ define internal void @dict_add(ptr %name, i64 %op) {
   ret void
 }
 
-; Lookup word in dictionary (reverse order so newest wins). Returns index >= 0, or -1 if not found.
 define internal i64 @dict_find_idx(ptr %name) {
 entry:
   %cnt = load i64, ptr @dict_count, align 8
   %empty = icmp eq i64 %cnt, 0
-  br i1 %empty, label %not_found, label %loop
-
+  br i1 %empty, label %not_found, label %pre
+pre:
+  %want = call i32 @fnv1a_ci(ptr %name)
+  br label %loop
 loop:
-  %idx = phi i64 [ %cnt, %entry ], [ %i, %next ]
+  %idx = phi i64 [ %cnt, %pre ], [ %i, %next ]
   %i = sub nsw i64 %idx, 1
-  %entry_name = getelementptr inbounds [512 x [32 x i8]], ptr @dict_names, i64 0, i64 %i, i64 0
-  %eq = call i1 @streq_ci(ptr %entry_name, ptr %name)
+  %hp = getelementptr inbounds [256 x i32], ptr @dict_hash, i64 0, i64 %i
+  %h = load i32, ptr %hp, align 4
+  %eq = icmp eq i32 %h, %want
   br i1 %eq, label %found, label %next
-
 next:
   %done = icmp eq i64 %i, 0
   br i1 %done, label %not_found, label %loop
-
 found:
   ret i64 %i
-
 not_found:
   ret i64 -1
 }
@@ -1539,7 +1642,7 @@ not_found:
 ; Emit one cell into @code
 define internal void @emit_cell(i64 %val) {
   %h = load i64, ptr @here, align 8
-  %p = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %h
+  %p = getelementptr inbounds [4096 x i64], ptr @code, i64 0, i64 %h
   store i64 %val, ptr %p, align 8
   %h1 = add nuw nsw i64 %h, 1
   store i64 %h1, ptr @here, align 8
@@ -1636,8 +1739,8 @@ entry:
 
 start_prim:
   ; Execute a single primitive by placing [start_op, 0(EXIT)] at temp slot 65530
-  %tp0 = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 65530
-  %tp1 = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 65531
+  %tp0 = getelementptr inbounds [4096 x i64], ptr @code, i64 0, i64 4090
+  %tp1 = getelementptr inbounds [4096 x i64], ptr @code, i64 0, i64 4091
   store i64 %start_op, ptr %tp0, align 8
   store i64 0, ptr %tp1, align 8
   br label %dispatch
@@ -1647,12 +1750,12 @@ start_colon:
   br label %dispatch
 
 dispatch:
-  %ip  = phi i64 [ 65530, %start_prim ], [ %start_ip, %start_colon ], [ %ip.next, %next_step ]
+  %ip  = phi i64 [ 4090, %start_prim ], [ %start_ip, %start_colon ], [ %ip.next, %next_step ]
   %sp  = phi i64 [ %sp_init, %start_prim ], [ %sp_init, %start_colon ], [ %sp.next, %next_step ]
   %rsp = phi i64 [ 0, %start_prim ], [ 0, %start_colon ], [ %rsp.next, %next_step ]
   %lsp = phi i64 [ 0, %start_prim ], [ 0, %start_colon ], [ %lsp.next, %next_step ]
 
-  %cp = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %ip
+  %cp = getelementptr inbounds [4096 x i64], ptr @code, i64 0, i64 %ip
   %op = load i64, ptr %cp, align 8
   %ip1 = add nuw nsw i64 %ip, 1
 
@@ -1660,7 +1763,7 @@ dispatch:
   br i1 %is_call, label %op_call, label %op_switch
 
 op_call:
-  %rp_call = getelementptr inbounds [1024 x i64], ptr @rstack, i64 0, i64 %rsp
+  %rp_call = getelementptr inbounds [256 x i64], ptr @rstack, i64 0, i64 %rsp
   store i64 %ip1, ptr %rp_call, align 8
   %rsp_call = add nuw nsw i64 %rsp, 1
   %target_ip = sub nsw i64 %op, 1000
@@ -1750,13 +1853,14 @@ op_switch:
     i64 100, label %op_adamw
     i64 101, label %op_gchk
     i64 102, label %op_reptr
+    i64 103, label %op_sgemm_nts
   ]
 
 op_addlit:
-  %alp = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %ip1
+  %alp = getelementptr inbounds [4096 x i64], ptr @code, i64 0, i64 %ip1
   %alv = load i64, ptr %alp, align 8
   %al_sp1 = sub nsw i64 %sp, 1
-  %al_dp = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %al_sp1
+  %al_dp = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %al_sp1
   %al_top = load i64, ptr %al_dp, align 8
   %al_sum = add i64 %al_top, %alv
   store i64 %al_sum, ptr %al_dp, align 8
@@ -1767,8 +1871,8 @@ op_pstore:
   ; ( n addr -- ) *addr += n
   %ps1 = sub nsw i64 %sp, 1
   %ps2 = sub nsw i64 %sp, 2
-  %pps1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ps1
-  %pps2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ps2
+  %pps1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ps1
+  %pps2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ps2
   %ps_addr = load i64, ptr %pps1, align 8
   %ps_n    = load i64, ptr %pps2, align 8
   %p_ps = inttoptr i64 %ps_addr to ptr
@@ -1783,29 +1887,29 @@ op_exit:
 
 op_exit_pop:
   %rsp_ex = sub nsw i64 %rsp, 1
-  %rp_ex = getelementptr inbounds [1024 x i64], ptr @rstack, i64 0, i64 %rsp_ex
+  %rp_ex = getelementptr inbounds [256 x i64], ptr @rstack, i64 0, i64 %rsp_ex
   %ip_ex = load i64, ptr %rp_ex, align 8
   br label %next_step
 
 op_lit:
-  %lp = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %ip1
+  %lp = getelementptr inbounds [4096 x i64], ptr @code, i64 0, i64 %ip1
   %lv = load i64, ptr %lp, align 8
-  %dp_lit = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %dp_lit = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %lv, ptr %dp_lit, align 8
   %sp_lit = add nuw nsw i64 %sp, 1
   %ip_lit = add nuw nsw i64 %ip1, 1
   br label %next_step
 
 op_branch:
-  %bp = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %ip1
+  %bp = getelementptr inbounds [4096 x i64], ptr @code, i64 0, i64 %ip1
   %ip_br = load i64, ptr %bp, align 8
   br label %next_step
 
 op_0branch:
   %sp_0b = sub nsw i64 %sp, 1
-  %dp_0b = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp_0b
+  %dp_0b = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp_0b
   %cond = load i64, ptr %dp_0b, align 8
-  %bp0 = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %ip1
+  %bp0 = getelementptr inbounds [4096 x i64], ptr @code, i64 0, i64 %ip1
   %btgt = load i64, ptr %bp0, align 8
   %ip2 = add nuw nsw i64 %ip1, 1
   %is_z = icmp eq i64 %cond, 0
@@ -1816,13 +1920,13 @@ op_do:
   ; ( limit start -- ) push limit, start onto lstack
   %sp_do1 = sub nsw i64 %sp, 1
   %sp_do2 = sub nsw i64 %sp, 2
-  %dp_do1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp_do1
-  %dp_do2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp_do2
+  %dp_do1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp_do1
+  %dp_do2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp_do2
   %l_start = load i64, ptr %dp_do1, align 8
   %l_limit = load i64, ptr %dp_do2, align 8
-  %ls_p0 = getelementptr inbounds [512 x i64], ptr @lstack, i64 0, i64 %lsp
+  %ls_p0 = getelementptr inbounds [128 x i64], ptr @lstack, i64 0, i64 %lsp
   %lsp1 = add nuw nsw i64 %lsp, 1
-  %ls_p1 = getelementptr inbounds [512 x i64], ptr @lstack, i64 0, i64 %lsp1
+  %ls_p1 = getelementptr inbounds [128 x i64], ptr @lstack, i64 0, i64 %lsp1
   store i64 %l_limit, ptr %ls_p0, align 8
   store i64 %l_start, ptr %ls_p1, align 8
   %lsp_do = add nuw nsw i64 %lsp, 2
@@ -1831,12 +1935,12 @@ op_do:
 op_loop:
   %lsp_idx = sub nsw i64 %lsp, 1
   %lsp_lim = sub nsw i64 %lsp, 2
-  %p_lidx = getelementptr inbounds [512 x i64], ptr @lstack, i64 0, i64 %lsp_idx
-  %p_llim = getelementptr inbounds [512 x i64], ptr @lstack, i64 0, i64 %lsp_lim
+  %p_lidx = getelementptr inbounds [128 x i64], ptr @lstack, i64 0, i64 %lsp_idx
+  %p_llim = getelementptr inbounds [128 x i64], ptr @lstack, i64 0, i64 %lsp_lim
   %cur_i = load i64, ptr %p_lidx, align 8
   %cur_lim = load i64, ptr %p_llim, align 8
   %nxt_i = add nsw i64 %cur_i, 1
-  %loop_tgt_p = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %ip1
+  %loop_tgt_p = getelementptr inbounds [4096 x i64], ptr @code, i64 0, i64 %ip1
   %loop_tgt = load i64, ptr %loop_tgt_p, align 8
   %loop_after = add nuw nsw i64 %ip1, 1
   %cont_loop = icmp slt i64 %nxt_i, %cur_lim
@@ -1847,27 +1951,27 @@ op_loop:
 
 op_i:
   %lsp_i = sub nsw i64 %lsp, 1
-  %pi = getelementptr inbounds [512 x i64], ptr @lstack, i64 0, i64 %lsp_i
+  %pi = getelementptr inbounds [128 x i64], ptr @lstack, i64 0, i64 %lsp_i
   %vi = load i64, ptr %pi, align 8
-  %dpi = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %dpi = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %vi, ptr %dpi, align 8
   %sp_i = add nuw nsw i64 %sp, 1
   br label %next_step
 
 op_j:
   %lsp_j = sub nsw i64 %lsp, 3
-  %pj = getelementptr inbounds [512 x i64], ptr @lstack, i64 0, i64 %lsp_j
+  %pj = getelementptr inbounds [128 x i64], ptr @lstack, i64 0, i64 %lsp_j
   %vj = load i64, ptr %pj, align 8
-  %dpj = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %dpj = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %vj, ptr %dpj, align 8
   %sp_j = add nuw nsw i64 %sp, 1
   br label %next_step
 
 op_dup:
   %sp_m1 = sub nsw i64 %sp, 1
-  %dp_t = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp_m1
+  %dp_t = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp_m1
   %v_dup = load i64, ptr %dp_t, align 8
-  %dp_n = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %dp_n = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %v_dup, ptr %dp_n, align 8
   %sp_dup = add nuw nsw i64 %sp, 1
   br label %next_step
@@ -1879,8 +1983,8 @@ op_drop:
 op_swap:
   %sw1 = sub nsw i64 %sp, 1
   %sw2 = sub nsw i64 %sp, 2
-  %psw1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sw1
-  %psw2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sw2
+  %psw1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sw1
+  %psw2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sw2
   %vsw1 = load i64, ptr %psw1, align 8
   %vsw2 = load i64, ptr %psw2, align 8
   store i64 %vsw2, ptr %psw1, align 8
@@ -1889,9 +1993,9 @@ op_swap:
 
 op_over:
   %ov2 = sub nsw i64 %sp, 2
-  %pov2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ov2
+  %pov2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ov2
   %vov = load i64, ptr %pov2, align 8
-  %povn = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %povn = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %vov, ptr %povn, align 8
   %sp_over = add nuw nsw i64 %sp, 1
   br label %next_step
@@ -1900,9 +2004,9 @@ op_rot:
   %rt1 = sub nsw i64 %sp, 1
   %rt2 = sub nsw i64 %sp, 2
   %rt3 = sub nsw i64 %sp, 3
-  %prt1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rt1
-  %prt2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rt2
-  %prt3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rt3
+  %prt1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rt1
+  %prt2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rt2
+  %prt3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rt3
   %vc = load i64, ptr %prt1, align 8
   %vb = load i64, ptr %prt2, align 8
   %va = load i64, ptr %prt3, align 8
@@ -1914,8 +2018,8 @@ op_rot:
 op_nip:
   %np1 = sub nsw i64 %sp, 1
   %np2 = sub nsw i64 %sp, 2
-  %pnp1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %np1
-  %pnp2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %np2
+  %pnp1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %np1
+  %pnp2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %np2
   %vnp = load i64, ptr %pnp1, align 8
   store i64 %vnp, ptr %pnp2, align 8
   br label %next_step
@@ -1923,13 +2027,13 @@ op_nip:
 op_2dup:
   %d21 = sub nsw i64 %sp, 1
   %d22 = sub nsw i64 %sp, 2
-  %pd21 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %d21
-  %pd22 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %d22
+  %pd21 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %d21
+  %pd22 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %d22
   %v2b = load i64, ptr %pd21, align 8
   %v2a = load i64, ptr %pd22, align 8
-  %pd2n0 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %pd2n0 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   %sp_2d1 = add nuw nsw i64 %sp, 1
-  %pd2n1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp_2d1
+  %pd2n1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp_2d1
   store i64 %v2a, ptr %pd2n0, align 8
   store i64 %v2b, ptr %pd2n1, align 8
   %sp_2dup = add nuw nsw i64 %sp, 2
@@ -1941,27 +2045,27 @@ op_2drop:
 
 op_tor:
   %sp_tor = sub nsw i64 %sp, 1
-  %dp_tor = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp_tor
+  %dp_tor = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp_tor
   %v_tor = load i64, ptr %dp_tor, align 8
-  %rp_tor = getelementptr inbounds [1024 x i64], ptr @rstack, i64 0, i64 %rsp
+  %rp_tor = getelementptr inbounds [256 x i64], ptr @rstack, i64 0, i64 %rsp
   store i64 %v_tor, ptr %rp_tor, align 8
   %rsp_tor = add nuw nsw i64 %rsp, 1
   br label %next_step
 
 op_rfrom:
   %rsp_rf = sub nsw i64 %rsp, 1
-  %rp_rf = getelementptr inbounds [1024 x i64], ptr @rstack, i64 0, i64 %rsp_rf
+  %rp_rf = getelementptr inbounds [256 x i64], ptr @rstack, i64 0, i64 %rsp_rf
   %v_rf = load i64, ptr %rp_rf, align 8
-  %dp_rf = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %dp_rf = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %v_rf, ptr %dp_rf, align 8
   %sp_rf = add nuw nsw i64 %sp, 1
   br label %next_step
 
 op_rfetch:
   %rsp_rg = sub nsw i64 %rsp, 1
-  %rp_rg = getelementptr inbounds [1024 x i64], ptr @rstack, i64 0, i64 %rsp_rg
+  %rp_rg = getelementptr inbounds [256 x i64], ptr @rstack, i64 0, i64 %rsp_rg
   %v_rg = load i64, ptr %rp_rg, align 8
-  %dp_rg = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %dp_rg = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %v_rg, ptr %dp_rg, align 8
   %sp_rg = add nuw nsw i64 %sp, 1
   br label %next_step
@@ -1969,8 +2073,8 @@ op_rfetch:
 op_add:
   %ad1 = sub nsw i64 %sp, 1
   %ad2 = sub nsw i64 %sp, 2
-  %pad1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ad1
-  %pad2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ad2
+  %pad1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ad1
+  %pad2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ad2
   %b_ad = load i64, ptr %pad1, align 8
   %a_ad = load i64, ptr %pad2, align 8
   %r_ad = add i64 %a_ad, %b_ad
@@ -1980,8 +2084,8 @@ op_add:
 op_sub:
   %sb1 = sub nsw i64 %sp, 1
   %sb2 = sub nsw i64 %sp, 2
-  %psb1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sb1
-  %psb2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sb2
+  %psb1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sb1
+  %psb2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sb2
   %b_sb = load i64, ptr %psb1, align 8
   %a_sb = load i64, ptr %psb2, align 8
   %r_sb = sub i64 %a_sb, %b_sb
@@ -1991,8 +2095,8 @@ op_sub:
 op_mul:
   %ml1 = sub nsw i64 %sp, 1
   %ml2 = sub nsw i64 %sp, 2
-  %pml1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ml1
-  %pml2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ml2
+  %pml1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ml1
+  %pml2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ml2
   %b_ml = load i64, ptr %pml1, align 8
   %a_ml = load i64, ptr %pml2, align 8
   %r_ml = mul i64 %a_ml, %b_ml
@@ -2002,8 +2106,8 @@ op_mul:
 op_div:
   %dv1 = sub nsw i64 %sp, 1
   %dv2 = sub nsw i64 %sp, 2
-  %pdv1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %dv1
-  %pdv2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %dv2
+  %pdv1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %dv1
+  %pdv2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %dv2
   %b_dv = load i64, ptr %pdv1, align 8
   %a_dv = load i64, ptr %pdv2, align 8
   %r_dv = sdiv i64 %a_dv, %b_dv
@@ -2013,8 +2117,8 @@ op_div:
 op_mod:
   %md1 = sub nsw i64 %sp, 1
   %md2 = sub nsw i64 %sp, 2
-  %pmd1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %md1
-  %pmd2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %md2
+  %pmd1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %md1
+  %pmd2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %md2
   %b_md = load i64, ptr %pmd1, align 8
   %a_md = load i64, ptr %pmd2, align 8
   %r_md = srem i64 %a_md, %b_md
@@ -2023,7 +2127,7 @@ op_mod:
 
 op_1plus:
   %p1p = sub nsw i64 %sp, 1
-  %dp1p = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %p1p
+  %dp1p = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %p1p
   %v1p = load i64, ptr %dp1p, align 8
   %r1p = add i64 %v1p, 1
   store i64 %r1p, ptr %dp1p, align 8
@@ -2031,7 +2135,7 @@ op_1plus:
 
 op_1minus:
   %p1m = sub nsw i64 %sp, 1
-  %dp1m = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %p1m
+  %dp1m = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %p1m
   %v1m = load i64, ptr %dp1m, align 8
   %r1m = sub i64 %v1m, 1
   store i64 %r1m, ptr %dp1m, align 8
@@ -2040,8 +2144,8 @@ op_1minus:
 op_and:
   %an1 = sub nsw i64 %sp, 1
   %an2 = sub nsw i64 %sp, 2
-  %pan1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %an1
-  %pan2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %an2
+  %pan1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %an1
+  %pan2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %an2
   %b_an = load i64, ptr %pan1, align 8
   %a_an = load i64, ptr %pan2, align 8
   %r_an = and i64 %a_an, %b_an
@@ -2051,8 +2155,8 @@ op_and:
 op_or:
   %or1 = sub nsw i64 %sp, 1
   %or2 = sub nsw i64 %sp, 2
-  %por1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %or1
-  %por2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %or2
+  %por1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %or1
+  %por2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %or2
   %b_or = load i64, ptr %por1, align 8
   %a_or = load i64, ptr %por2, align 8
   %r_or = or i64 %a_or, %b_or
@@ -2062,8 +2166,8 @@ op_or:
 op_xor:
   %xr1 = sub nsw i64 %sp, 1
   %xr2 = sub nsw i64 %sp, 2
-  %pxr1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %xr1
-  %pxr2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %xr2
+  %pxr1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %xr1
+  %pxr2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %xr2
   %b_xr = load i64, ptr %pxr1, align 8
   %a_xr = load i64, ptr %pxr2, align 8
   %r_xr = xor i64 %a_xr, %b_xr
@@ -2073,8 +2177,8 @@ op_xor:
 op_lshift:
   %ls1 = sub nsw i64 %sp, 1
   %ls2 = sub nsw i64 %sp, 2
-  %pls1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ls1
-  %pls2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ls2
+  %pls1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ls1
+  %pls2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ls2
   %b_ls = load i64, ptr %pls1, align 8
   %a_ls = load i64, ptr %pls2, align 8
   %r_ls = shl i64 %a_ls, %b_ls
@@ -2084,8 +2188,8 @@ op_lshift:
 op_rshift:
   %rs1 = sub nsw i64 %sp, 1
   %rs2 = sub nsw i64 %sp, 2
-  %prs1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rs1
-  %prs2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rs2
+  %prs1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rs1
+  %prs2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rs2
   %b_rs = load i64, ptr %prs1, align 8
   %a_rs = load i64, ptr %prs2, align 8
   %r_rs = lshr i64 %a_rs, %b_rs
@@ -2095,8 +2199,8 @@ op_rshift:
 op_arshift:
   %ar1 = sub nsw i64 %sp, 1
   %ar2 = sub nsw i64 %sp, 2
-  %par1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ar1
-  %par2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ar2
+  %par1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ar1
+  %par2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ar2
   %b_ar = load i64, ptr %par1, align 8
   %a_ar = load i64, ptr %par2, align 8
   %r_ar = ashr i64 %a_ar, %b_ar
@@ -2106,8 +2210,8 @@ op_arshift:
 op_min:
   %mn1 = sub nsw i64 %sp, 1
   %mn2 = sub nsw i64 %sp, 2
-  %pmn1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %mn1
-  %pmn2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %mn2
+  %pmn1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %mn1
+  %pmn2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %mn2
   %b_mn = load i64, ptr %pmn1, align 8
   %a_mn = load i64, ptr %pmn2, align 8
   %c_mn = icmp slt i64 %a_mn, %b_mn
@@ -2118,8 +2222,8 @@ op_min:
 op_max:
   %mx1 = sub nsw i64 %sp, 1
   %mx2 = sub nsw i64 %sp, 2
-  %pmx1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %mx1
-  %pmx2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %mx2
+  %pmx1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %mx1
+  %pmx2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %mx2
   %b_mx = load i64, ptr %pmx1, align 8
   %a_mx = load i64, ptr %pmx2, align 8
   %c_mx = icmp sgt i64 %a_mx, %b_mx
@@ -2129,7 +2233,7 @@ op_max:
 
 op_negate:
   %ng1 = sub nsw i64 %sp, 1
-  %png1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ng1
+  %png1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ng1
   %v_ng = load i64, ptr %png1, align 8
   %r_ng = sub i64 0, %v_ng
   store i64 %r_ng, ptr %png1, align 8
@@ -2138,8 +2242,8 @@ op_negate:
 op_eq:
   %eq1 = sub nsw i64 %sp, 1
   %eq2 = sub nsw i64 %sp, 2
-  %peq1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %eq1
-  %peq2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %eq2
+  %peq1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %eq1
+  %peq2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %eq2
   %b_eq = load i64, ptr %peq1, align 8
   %a_eq = load i64, ptr %peq2, align 8
   %c_eq = icmp eq i64 %a_eq, %b_eq
@@ -2150,8 +2254,8 @@ op_eq:
 op_ne:
   %ne1 = sub nsw i64 %sp, 1
   %ne2 = sub nsw i64 %sp, 2
-  %pne1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ne1
-  %pne2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ne2
+  %pne1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ne1
+  %pne2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ne2
   %b_ne = load i64, ptr %pne1, align 8
   %a_ne = load i64, ptr %pne2, align 8
   %c_ne = icmp ne i64 %a_ne, %b_ne
@@ -2162,8 +2266,8 @@ op_ne:
 op_lt:
   %lt1 = sub nsw i64 %sp, 1
   %lt2 = sub nsw i64 %sp, 2
-  %plt1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %lt1
-  %plt2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %lt2
+  %plt1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %lt1
+  %plt2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %lt2
   %b_lt = load i64, ptr %plt1, align 8
   %a_lt = load i64, ptr %plt2, align 8
   %c_lt = icmp slt i64 %a_lt, %b_lt
@@ -2174,8 +2278,8 @@ op_lt:
 op_gt:
   %gt1 = sub nsw i64 %sp, 1
   %gt2 = sub nsw i64 %sp, 2
-  %pgt1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %gt1
-  %pgt2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %gt2
+  %pgt1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %gt1
+  %pgt2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %gt2
   %b_gt = load i64, ptr %pgt1, align 8
   %a_gt = load i64, ptr %pgt2, align 8
   %c_gt = icmp sgt i64 %a_gt, %b_gt
@@ -2185,7 +2289,7 @@ op_gt:
 
 op_zeq:
   %ze1 = sub nsw i64 %sp, 1
-  %pze1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ze1
+  %pze1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ze1
   %v_ze = load i64, ptr %pze1, align 8
   %c_ze = icmp eq i64 %v_ze, 0
   %r_ze = sext i1 %c_ze to i64
@@ -2194,7 +2298,7 @@ op_zeq:
 
 op_zlt:
   %zl1 = sub nsw i64 %sp, 1
-  %pzl1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %zl1
+  %pzl1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %zl1
   %v_zl = load i64, ptr %pzl1, align 8
   %c_zl = icmp slt i64 %v_zl, 0
   %r_zl = sext i1 %c_zl to i64
@@ -2203,7 +2307,7 @@ op_zlt:
 
 op_zgt:
   %zg1 = sub nsw i64 %sp, 1
-  %pzg1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %zg1
+  %pzg1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %zg1
   %v_zg = load i64, ptr %pzg1, align 8
   %c_zg = icmp sgt i64 %v_zg, 0
   %r_zg = sext i1 %c_zg to i64
@@ -2212,7 +2316,7 @@ op_zgt:
 
 op_fetch:
   %ft1 = sub nsw i64 %sp, 1
-  %pft1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ft1
+  %pft1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ft1
   %addr_ft = load i64, ptr %pft1, align 8
   %ptr_ft = inttoptr i64 %addr_ft to ptr
   %val_ft = load i64, ptr %ptr_ft, align 1
@@ -2222,8 +2326,8 @@ op_fetch:
 op_store:
   %st1 = sub nsw i64 %sp, 1
   %st2 = sub nsw i64 %sp, 2
-  %pst1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %st1
-  %pst2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %st2
+  %pst1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %st1
+  %pst2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %st2
   %addr_st = load i64, ptr %pst1, align 8
   %val_st = load i64, ptr %pst2, align 8
   %ptr_st = inttoptr i64 %addr_st to ptr
@@ -2232,7 +2336,7 @@ op_store:
 
 op_cfetch:
   %cf1 = sub nsw i64 %sp, 1
-  %pcf1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %cf1
+  %pcf1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %cf1
   %addr_cf = load i64, ptr %pcf1, align 8
   %ptr_cf = inttoptr i64 %addr_cf to ptr
   %b_cf = load i8, ptr %ptr_cf, align 1
@@ -2243,8 +2347,8 @@ op_cfetch:
 op_cstore:
   %cs1 = sub nsw i64 %sp, 1
   %cs2 = sub nsw i64 %sp, 2
-  %pcs1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %cs1
-  %pcs2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %cs2
+  %pcs1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %cs1
+  %pcs2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %cs2
   %addr_cs = load i64, ptr %pcs1, align 8
   %val_cs = load i64, ptr %pcs2, align 8
   %b_cs = trunc i64 %val_cs to i8
@@ -2254,7 +2358,7 @@ op_cstore:
 
 op_i8fetch:
   %s81 = sub nsw i64 %sp, 1
-  %ps81 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %s81
+  %ps81 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %s81
   %addr_s8 = load i64, ptr %ps81, align 8
   %ptr_s8 = inttoptr i64 %addr_s8 to ptr
   %b_s8 = load i8, ptr %ptr_s8, align 1
@@ -2264,7 +2368,7 @@ op_i8fetch:
 
 op_i32fetch:
   %s321 = sub nsw i64 %sp, 1
-  %ps321 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %s321
+  %ps321 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %s321
   %addr_s32 = load i64, ptr %ps321, align 8
   %ptr_s32 = inttoptr i64 %addr_s32 to ptr
   %w_s32 = load i32, ptr %ptr_s32, align 1
@@ -2275,8 +2379,8 @@ op_i32fetch:
 op_i32store:
   %w321 = sub nsw i64 %sp, 1
   %w322 = sub nsw i64 %sp, 2
-  %pw321 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %w321
-  %pw322 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %w322
+  %pw321 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %w321
+  %pw322 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %w322
   %addr_w32 = load i64, ptr %pw321, align 8
   %val_w32 = load i64, ptr %pw322, align 8
   %t_w32 = trunc i64 %val_w32 to i32
@@ -2289,9 +2393,9 @@ op_cmove:
   %cm1 = sub nsw i64 %sp, 1
   %cm2 = sub nsw i64 %sp, 2
   %cm3 = sub nsw i64 %sp, 3
-  %pcm1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %cm1
-  %pcm2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %cm2
-  %pcm3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %cm3
+  %pcm1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %cm1
+  %pcm2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %cm2
+  %pcm3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %cm3
   %cm_n   = load i64, ptr %pcm1, align 8
   %cm_dst = load i64, ptr %pcm2, align 8
   %cm_src = load i64, ptr %pcm3, align 8
@@ -2329,8 +2433,8 @@ op_zero:
   ; ( dst n -- )
   %zr1 = sub nsw i64 %sp, 1
   %zr2 = sub nsw i64 %sp, 2
-  %pzr1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %zr1
-  %pzr2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %zr2
+  %pzr1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %zr1
+  %pzr2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %zr2
   %zr_n   = load i64, ptr %pzr1, align 8
   %zr_dst = load i64, ptr %pzr2, align 8
   %pz_dst = inttoptr i64 %zr_dst to ptr
@@ -2342,9 +2446,9 @@ op_memcmp:
   %mc1 = sub nsw i64 %sp, 1
   %mc2 = sub nsw i64 %sp, 2
   %mc3 = sub nsw i64 %sp, 3
-  %pmc1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %mc1
-  %pmc2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %mc2
-  %pmc3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %mc3
+  %pmc1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %mc1
+  %pmc2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %mc2
+  %pmc3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %mc3
   %mc_n = load i64, ptr %pmc1, align 8
   %mc_b = load i64, ptr %pmc2, align 8
   %mc_a = load i64, ptr %pmc3, align 8
@@ -2357,14 +2461,14 @@ op_memcmp:
 
 op_dot:
   %dt1 = sub nsw i64 %sp, 1
-  %pdt1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %dt1
+  %pdt1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %dt1
   %v_dt = load i64, ptr %pdt1, align 8
   %ign_dt = call i32 (ptr, ...) @printf(ptr @str_fmt_i64, i64 %v_dt)
   br label %next_step
 
 op_emit:
   %em1 = sub nsw i64 %sp, 1
-  %pem1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %em1
+  %pem1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %em1
   %v_em = load i64, ptr %pem1, align 8
   %c_em = trunc i64 %v_em to i32
   %ign_em = call i32 @putchar(i32 %c_em)
@@ -2376,49 +2480,49 @@ op_cr:
 
 op_nowns:
   %t_ns = call i64 @get_now_ns()
-  %dp_ns = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %dp_ns = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %t_ns, ptr %dp_ns, align 8
   %sp_ns = add nuw nsw i64 %sp, 1
   br label %next_step
 
 op_modelptr:
   %v_mp = load i64, ptr @g_model_ptr, align 8
-  %dp_mp = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %dp_mp = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %v_mp, ptr %dp_mp, align 8
   %sp_mp = add nuw nsw i64 %sp, 1
   br label %next_step
 
 op_vecsptr:
   %v_vp = load i64, ptr @g_vecs_ptr, align 8
-  %dp_vp = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %dp_vp = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %v_vp, ptr %dp_vp, align 8
   %sp_vp = add nuw nsw i64 %sp, 1
   br label %next_step
 
 op_veccount:
   %v_vc = load i64, ptr @g_vec_count, align 8
-  %dp_vc = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %dp_vc = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %v_vc, ptr %dp_vc, align 8
   %sp_vc = add nuw nsw i64 %sp, 1
   br label %next_step
 
 op_iters:
   %v_it = load i64, ptr @g_iters, align 8
-  %dp_it = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %dp_it = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %v_it, ptr %dp_it, align 8
   %sp_it = add nuw nsw i64 %sp, 1
   br label %next_step
 
 op_scratch:
   %v_sc = load i64, ptr @g_scratch_ptr, align 8
-  %dp_sc = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %dp_sc = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %v_sc, ptr %dp_sc, align 8
   %sp_sc = add nuw nsw i64 %sp, 1
   br label %next_step
 
 op_samples:
   %v_sm = load i64, ptr @g_samples_ptr, align 8
-  %dp_sm = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp
+  %dp_sm = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp
   store i64 %v_sm, ptr %dp_sm, align 8
   %sp_sm = add nuw nsw i64 %sp, 1
   br label %next_step
@@ -2429,10 +2533,10 @@ op_vgram:
   %vg2 = sub nsw i64 %sp, 2
   %vg3 = sub nsw i64 %sp, 3
   %vg4 = sub nsw i64 %sp, 4
-  %pvg1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %vg1
-  %pvg2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %vg2
-  %pvg3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %vg3
-  %pvg4 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %vg4
+  %pvg1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %vg1
+  %pvg2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %vg2
+  %pvg3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %vg3
+  %pvg4 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %vg4
   %vg_out  = load i64, ptr %pvg1, align 8
   %vg_sh   = load i64, ptr %pvg2, align 8
   %vg_emb  = load i64, ptr %pvg3, align 8
@@ -2451,11 +2555,11 @@ op_vlayer1:
   %l13 = sub nsw i64 %sp, 3
   %l14 = sub nsw i64 %sp, 4
   %l15 = sub nsw i64 %sp, 5
-  %pl11 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %l11
-  %pl12 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %l12
-  %pl13 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %l13
-  %pl14 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %l14
-  %pl15 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %l15
+  %pl11 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %l11
+  %pl12 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %l12
+  %pl13 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %l13
+  %pl14 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %l14
+  %pl15 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %l15
   %l1_out = load i64, ptr %pl11, align 8
   %l1_sh  = load i64, ptr %pl12, align 8
   %l1_b1  = load i64, ptr %pl13, align 8
@@ -2477,12 +2581,12 @@ op_vlayer2:
   %l24 = sub nsw i64 %sp, 4
   %l25 = sub nsw i64 %sp, 5
   %l26 = sub nsw i64 %sp, 6
-  %pl21 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %l21
-  %pl22 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %l22
-  %pl23 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %l23
-  %pl24 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %l24
-  %pl25 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %l25
-  %pl26 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %l26
+  %pl21 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %l21
+  %pl22 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %l22
+  %pl23 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %l23
+  %pl24 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %l24
+  %pl25 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %l25
+  %pl26 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %l26
   %l2_out = load i64, ptr %pl21, align 8
   %l2_lut = load i64, ptr %pl22, align 8
   %l2_sh  = load i64, ptr %pl23, align 8
@@ -2502,8 +2606,8 @@ op_vdot64:
   ; ( a-ptr b-ptr -- acc )
   %vd1 = sub nsw i64 %sp, 1
   %vd2 = sub nsw i64 %sp, 2
-  %pvd1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %vd1
-  %pvd2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %vd2
+  %pvd1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %vd1
+  %pvd2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %vd2
   %vd_b = load i64, ptr %pvd1, align 8
   %vd_a = load i64, ptr %pvd2, align 8
   %p_vda = inttoptr i64 %vd_a to ptr
@@ -2520,11 +2624,11 @@ op_report:
   %rp3 = sub nsw i64 %sp, 3
   %rp4 = sub nsw i64 %sp, 4
   %rp5 = sub nsw i64 %sp, 5
-  %prp1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rp1
-  %prp2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rp2
-  %prp3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rp3
-  %prp4 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rp4
-  %prp5 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rp5
+  %prp1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rp1
+  %prp2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rp2
+  %prp3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rp3
+  %prp4 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rp4
+  %prp5 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rp5
   %r_sink   = load i64, ptr %prp1, align 8
   %r_bns    = load i64, ptr %prp2, align 8
   %r_n      = load i64, ptr %prp3, align 8
@@ -2557,13 +2661,13 @@ op_report:
 
 op_tr_init:
   %ti_1 = sub nsw i64 %sp, 1
-  %pti_1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ti_1
+  %pti_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ti_1
   %vti_1 = load i64, ptr %pti_1, align 8
   %ti_2 = sub nsw i64 %sp, 2
-  %pti_2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ti_2
+  %pti_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ti_2
   %vti_2 = load i64, ptr %pti_2, align 8
   %ti_3 = sub nsw i64 %sp, 3
-  %pti_3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ti_3
+  %pti_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ti_3
   %vti_3 = load i64, ptr %pti_3, align 8
   %p_ti1 = inttoptr i64 %vti_3 to ptr
   %p_ti2 = inttoptr i64 %vti_2 to ptr
@@ -2573,13 +2677,13 @@ op_tr_init:
 
 op_mk_batch:
   %mb_1 = sub nsw i64 %sp, 1
-  %pmb_1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %mb_1
+  %pmb_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %mb_1
   %vmb_1 = load i64, ptr %pmb_1, align 8
   %mb_2 = sub nsw i64 %sp, 2
-  %pmb_2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %mb_2
+  %pmb_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %mb_2
   %vmb_2 = load i64, ptr %pmb_2, align 8
   %mb_3 = sub nsw i64 %sp, 3
-  %pmb_3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %mb_3
+  %pmb_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %mb_3
   %vmb_3 = load i64, ptr %pmb_3, align 8
   %p_mb2 = inttoptr i64 %vmb_2 to ptr
   call void @kern_make_batch(i64 %vmb_3, ptr %p_mb2, i64 %vmb_1)
@@ -2587,19 +2691,19 @@ op_mk_batch:
 
 op_embfwd:
   %ef_1 = sub nsw i64 %sp, 1
-  %pef_1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ef_1
+  %pef_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ef_1
   %vef_1 = load i64, ptr %pef_1, align 8
   %ef_2 = sub nsw i64 %sp, 2
-  %pef_2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ef_2
+  %pef_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ef_2
   %vef_2 = load i64, ptr %pef_2, align 8
   %ef_3 = sub nsw i64 %sp, 3
-  %pef_3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ef_3
+  %pef_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ef_3
   %vef_3 = load i64, ptr %pef_3, align 8
   %ef_4 = sub nsw i64 %sp, 4
-  %pef_4 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ef_4
+  %pef_4 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ef_4
   %vef_4 = load i64, ptr %pef_4, align 8
   %ef_5 = sub nsw i64 %sp, 5
-  %pef_5 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ef_5
+  %pef_5 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ef_5
   %vef_5 = load i64, ptr %pef_5, align 8
   %p_ef5 = inttoptr i64 %vef_5 to ptr
   %p_ef4 = inttoptr i64 %vef_4 to ptr
@@ -2609,19 +2713,19 @@ op_embfwd:
 
 op_embbwd:
   %eb_1 = sub nsw i64 %sp, 1
-  %peb_1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %eb_1
+  %peb_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %eb_1
   %veb_1 = load i64, ptr %peb_1, align 8
   %eb_2 = sub nsw i64 %sp, 2
-  %peb_2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %eb_2
+  %peb_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %eb_2
   %veb_2 = load i64, ptr %peb_2, align 8
   %eb_3 = sub nsw i64 %sp, 3
-  %peb_3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %eb_3
+  %peb_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %eb_3
   %veb_3 = load i64, ptr %peb_3, align 8
   %eb_4 = sub nsw i64 %sp, 4
-  %peb_4 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %eb_4
+  %peb_4 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %eb_4
   %veb_4 = load i64, ptr %peb_4, align 8
   %eb_5 = sub nsw i64 %sp, 5
-  %peb_5 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %eb_5
+  %peb_5 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %eb_5
   %veb_5 = load i64, ptr %peb_5, align 8
   %p_eb5 = inttoptr i64 %veb_5 to ptr
   %p_eb4 = inttoptr i64 %veb_4 to ptr
@@ -2631,22 +2735,22 @@ op_embbwd:
 
 op_sgemm_nt:
   %nt_1 = sub nsw i64 %sp, 1
-  %pnt_1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %nt_1
+  %pnt_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %nt_1
   %vnt_1 = load i64, ptr %pnt_1, align 8
   %nt_2 = sub nsw i64 %sp, 2
-  %pnt_2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %nt_2
+  %pnt_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %nt_2
   %vnt_2 = load i64, ptr %pnt_2, align 8
   %nt_3 = sub nsw i64 %sp, 3
-  %pnt_3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %nt_3
+  %pnt_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %nt_3
   %vnt_3 = load i64, ptr %pnt_3, align 8
   %nt_4 = sub nsw i64 %sp, 4
-  %pnt_4 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %nt_4
+  %pnt_4 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %nt_4
   %vnt_4 = load i64, ptr %pnt_4, align 8
   %nt_5 = sub nsw i64 %sp, 5
-  %pnt_5 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %nt_5
+  %pnt_5 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %nt_5
   %vnt_5 = load i64, ptr %pnt_5, align 8
   %nt_6 = sub nsw i64 %sp, 6
-  %pnt_6 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %nt_6
+  %pnt_6 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %nt_6
   %vnt_6 = load i64, ptr %pnt_6, align 8
   %p_nt6 = inttoptr i64 %vnt_6 to ptr
   %p_nt5 = inttoptr i64 %vnt_5 to ptr
@@ -2656,22 +2760,22 @@ op_sgemm_nt:
 
 op_sgemm_tn:
   %tn_1 = sub nsw i64 %sp, 1
-  %ptn_1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %tn_1
+  %ptn_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %tn_1
   %vtn_1 = load i64, ptr %ptn_1, align 8
   %tn_2 = sub nsw i64 %sp, 2
-  %ptn_2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %tn_2
+  %ptn_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %tn_2
   %vtn_2 = load i64, ptr %ptn_2, align 8
   %tn_3 = sub nsw i64 %sp, 3
-  %ptn_3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %tn_3
+  %ptn_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %tn_3
   %vtn_3 = load i64, ptr %ptn_3, align 8
   %tn_4 = sub nsw i64 %sp, 4
-  %ptn_4 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %tn_4
+  %ptn_4 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %tn_4
   %vtn_4 = load i64, ptr %ptn_4, align 8
   %tn_5 = sub nsw i64 %sp, 5
-  %ptn_5 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %tn_5
+  %ptn_5 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %tn_5
   %vtn_5 = load i64, ptr %ptn_5, align 8
   %tn_6 = sub nsw i64 %sp, 6
-  %ptn_6 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %tn_6
+  %ptn_6 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %tn_6
   %vtn_6 = load i64, ptr %ptn_6, align 8
   %p_tn6 = inttoptr i64 %vtn_6 to ptr
   %p_tn5 = inttoptr i64 %vtn_5 to ptr
@@ -2681,22 +2785,22 @@ op_sgemm_tn:
 
 op_sgemm_nn:
   %nn_1 = sub nsw i64 %sp, 1
-  %pnn_1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %nn_1
+  %pnn_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %nn_1
   %vnn_1 = load i64, ptr %pnn_1, align 8
   %nn_2 = sub nsw i64 %sp, 2
-  %pnn_2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %nn_2
+  %pnn_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %nn_2
   %vnn_2 = load i64, ptr %pnn_2, align 8
   %nn_3 = sub nsw i64 %sp, 3
-  %pnn_3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %nn_3
+  %pnn_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %nn_3
   %vnn_3 = load i64, ptr %pnn_3, align 8
   %nn_4 = sub nsw i64 %sp, 4
-  %pnn_4 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %nn_4
+  %pnn_4 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %nn_4
   %vnn_4 = load i64, ptr %pnn_4, align 8
   %nn_5 = sub nsw i64 %sp, 5
-  %pnn_5 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %nn_5
+  %pnn_5 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %nn_5
   %vnn_5 = load i64, ptr %pnn_5, align 8
   %nn_6 = sub nsw i64 %sp, 6
-  %pnn_6 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %nn_6
+  %pnn_6 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %nn_6
   %vnn_6 = load i64, ptr %pnn_6, align 8
   %p_nn6 = inttoptr i64 %vnn_6 to ptr
   %p_nn5 = inttoptr i64 %vnn_5 to ptr
@@ -2706,13 +2810,13 @@ op_sgemm_nn:
 
 op_silufwd:
   %sf_1 = sub nsw i64 %sp, 1
-  %psf_1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sf_1
+  %psf_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sf_1
   %vsf_1 = load i64, ptr %psf_1, align 8
   %sf_2 = sub nsw i64 %sp, 2
-  %psf_2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sf_2
+  %psf_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sf_2
   %vsf_2 = load i64, ptr %psf_2, align 8
   %sf_3 = sub nsw i64 %sp, 3
-  %psf_3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sf_3
+  %psf_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sf_3
   %vsf_3 = load i64, ptr %psf_3, align 8
   %p_sf3 = inttoptr i64 %vsf_3 to ptr
   %p_sf2 = inttoptr i64 %vsf_2 to ptr
@@ -2721,16 +2825,16 @@ op_silufwd:
 
 op_silubwd:
   %sb_1 = sub nsw i64 %sp, 1
-  %psb_1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sb_1
+  %psb_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sb_1
   %vsb_1 = load i64, ptr %psb_1, align 8
   %sb_2 = sub nsw i64 %sp, 2
-  %psb_2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sb_2
+  %psb_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sb_2
   %vsb_2 = load i64, ptr %psb_2, align 8
   %sb_3 = sub nsw i64 %sp, 3
-  %psb_3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sb_3
+  %psb_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sb_3
   %vsb_3 = load i64, ptr %psb_3, align 8
   %sb_4 = sub nsw i64 %sp, 4
-  %psb_4 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sb_4
+  %psb_4 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sb_4
   %vsb_4 = load i64, ptr %psb_4, align 8
   %p_sb4 = inttoptr i64 %vsb_4 to ptr
   %p_sb3 = inttoptr i64 %vsb_3 to ptr
@@ -2740,19 +2844,19 @@ op_silubwd:
 
 op_cebwd:
   %ce_1 = sub nsw i64 %sp, 1
-  %pce_1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ce_1
+  %pce_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ce_1
   %vce_1 = load i64, ptr %pce_1, align 8
   %ce_2 = sub nsw i64 %sp, 2
-  %pce_2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ce_2
+  %pce_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ce_2
   %vce_2 = load i64, ptr %pce_2, align 8
   %ce_3 = sub nsw i64 %sp, 3
-  %pce_3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ce_3
+  %pce_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ce_3
   %vce_3 = load i64, ptr %pce_3, align 8
   %ce_4 = sub nsw i64 %sp, 4
-  %pce_4 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ce_4
+  %pce_4 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ce_4
   %vce_4 = load i64, ptr %pce_4, align 8
   %ce_5 = sub nsw i64 %sp, 5
-  %pce_5 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ce_5
+  %pce_5 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ce_5
   %vce_5 = load i64, ptr %pce_5, align 8
   %p_ce5 = inttoptr i64 %vce_5 to ptr
   %p_ce4 = inttoptr i64 %vce_4 to ptr
@@ -2763,28 +2867,28 @@ op_cebwd:
 
 op_adamw:
   %aw_1 = sub nsw i64 %sp, 1
-  %paw_1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %aw_1
+  %paw_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %aw_1
   %vaw_1 = load i64, ptr %paw_1, align 8
   %aw_2 = sub nsw i64 %sp, 2
-  %paw_2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %aw_2
+  %paw_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %aw_2
   %vaw_2 = load i64, ptr %paw_2, align 8
   %aw_3 = sub nsw i64 %sp, 3
-  %paw_3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %aw_3
+  %paw_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %aw_3
   %vaw_3 = load i64, ptr %paw_3, align 8
   %aw_4 = sub nsw i64 %sp, 4
-  %paw_4 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %aw_4
+  %paw_4 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %aw_4
   %vaw_4 = load i64, ptr %paw_4, align 8
   %aw_5 = sub nsw i64 %sp, 5
-  %paw_5 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %aw_5
+  %paw_5 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %aw_5
   %vaw_5 = load i64, ptr %paw_5, align 8
   %aw_6 = sub nsw i64 %sp, 6
-  %paw_6 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %aw_6
+  %paw_6 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %aw_6
   %vaw_6 = load i64, ptr %paw_6, align 8
   %aw_7 = sub nsw i64 %sp, 7
-  %paw_7 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %aw_7
+  %paw_7 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %aw_7
   %vaw_7 = load i64, ptr %paw_7, align 8
   %aw_8 = sub nsw i64 %sp, 8
-  %paw_8 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %aw_8
+  %paw_8 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %aw_8
   %vaw_8 = load i64, ptr %paw_8, align 8
   %p_aw8 = inttoptr i64 %vaw_8 to ptr
   %p_aw7 = inttoptr i64 %vaw_7 to ptr
@@ -2795,34 +2899,34 @@ op_adamw:
 
 op_gchk:
   %gc_1 = sub nsw i64 %sp, 1
-  %pgc_1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %gc_1
+  %pgc_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %gc_1
   %vgc_1 = load i64, ptr %pgc_1, align 8
   %gc_2 = sub nsw i64 %sp, 2
-  %pgc_2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %gc_2
+  %pgc_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %gc_2
   %vgc_2 = load i64, ptr %pgc_2, align 8
   %gc_3 = sub nsw i64 %sp, 3
-  %pgc_3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %gc_3
+  %pgc_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %gc_3
   %vgc_3 = load i64, ptr %pgc_3, align 8
   %gc_4 = sub nsw i64 %sp, 4
-  %pgc_4 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %gc_4
+  %pgc_4 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %gc_4
   %vgc_4 = load i64, ptr %pgc_4, align 8
   %gc_5 = sub nsw i64 %sp, 5
-  %pgc_5 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %gc_5
+  %pgc_5 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %gc_5
   %vgc_5 = load i64, ptr %pgc_5, align 8
   %gc_6 = sub nsw i64 %sp, 6
-  %pgc_6 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %gc_6
+  %pgc_6 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %gc_6
   %vgc_6 = load i64, ptr %pgc_6, align 8
   %gc_7 = sub nsw i64 %sp, 7
-  %pgc_7 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %gc_7
+  %pgc_7 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %gc_7
   %vgc_7 = load i64, ptr %pgc_7, align 8
   %gc_8 = sub nsw i64 %sp, 8
-  %pgc_8 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %gc_8
+  %pgc_8 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %gc_8
   %vgc_8 = load i64, ptr %pgc_8, align 8
   %gc_9 = sub nsw i64 %sp, 9
-  %pgc_9 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %gc_9
+  %pgc_9 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %gc_9
   %vgc_9 = load i64, ptr %pgc_9, align 8
   %gc_10 = sub nsw i64 %sp, 10
-  %pgc_10 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %gc_10
+  %pgc_10 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %gc_10
   %vgc_10 = load i64, ptr %pgc_10, align 8
   %p_gc10 = inttoptr i64 %vgc_10 to ptr
   %p_gc9  = inttoptr i64 %vgc_9 to ptr
@@ -2840,37 +2944,66 @@ op_gchk:
 
 op_reptr:
   %rt_1 = sub nsw i64 %sp, 1
-  %prt_1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rt_1
+  %prt_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rt_1
   %vrt_1 = load i64, ptr %prt_1, align 8
   %rt_2 = sub nsw i64 %sp, 2
-  %prt_2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rt_2
+  %prt_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rt_2
   %vrt_2 = load i64, ptr %prt_2, align 8
   %rt_3 = sub nsw i64 %sp, 3
-  %prt_3 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rt_3
+  %prt_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rt_3
   %vrt_3 = load i64, ptr %prt_3, align 8
   %rt_4 = sub nsw i64 %sp, 4
-  %prt_4 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rt_4
+  %prt_4 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rt_4
   %vrt_4 = load i64, ptr %prt_4, align 8
   %rt_5 = sub nsw i64 %sp, 5
-  %prt_5 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rt_5
+  %prt_5 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rt_5
   %vrt_5 = load i64, ptr %prt_5, align 8
   %rt_6 = sub nsw i64 %sp, 6
-  %prt_6 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rt_6
+  %prt_6 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rt_6
   %vrt_6 = load i64, ptr %prt_6, align 8
   %rt_7 = sub nsw i64 %sp, 7
-  %prt_7 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rt_7
+  %prt_7 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rt_7
   %vrt_7 = load i64, ptr %prt_7, align 8
   %rt_8 = sub nsw i64 %sp, 8
-  %prt_8 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rt_8
+  %prt_8 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rt_8
   %vrt_8 = load i64, ptr %prt_8, align 8
   %rt_9 = sub nsw i64 %sp, 9
-  %prt_9 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %rt_9
+  %prt_9 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %rt_9
   %vrt_9 = load i64, ptr %prt_9, align 8
   %p_rt5 = inttoptr i64 %vrt_5 to ptr
   %p_rt3 = inttoptr i64 %vrt_3 to ptr
   %p_rt2 = inttoptr i64 %vrt_2 to ptr
   %p_rt1 = inttoptr i64 %vrt_1 to ptr
   call void @kern_report_train(i64 %vrt_9, i64 %vrt_8, i64 %vrt_7, i64 %vrt_6, ptr %p_rt5, i64 %vrt_4, ptr %p_rt3, ptr %p_rt2, ptr %p_rt1)
+  br label %next_step
+
+op_sgemm_nts:
+  %ns_1 = sub nsw i64 %sp, 1
+  %ns_2 = sub nsw i64 %sp, 2
+  %ns_3 = sub nsw i64 %sp, 3
+  %ns_4 = sub nsw i64 %sp, 4
+  %ns_5 = sub nsw i64 %sp, 5
+  %ns_6 = sub nsw i64 %sp, 6
+  %ns_7 = sub nsw i64 %sp, 7
+  %pns_1 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ns_1
+  %pns_2 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ns_2
+  %pns_3 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ns_3
+  %pns_4 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ns_4
+  %pns_5 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ns_5
+  %pns_6 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ns_6
+  %pns_7 = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %ns_7
+  %vns_1 = load i64, ptr %pns_1, align 8
+  %vns_2 = load i64, ptr %pns_2, align 8
+  %vns_3 = load i64, ptr %pns_3, align 8
+  %vns_4 = load i64, ptr %pns_4, align 8
+  %vns_5 = load i64, ptr %pns_5, align 8
+  %vns_6 = load i64, ptr %pns_6, align 8
+  %vns_7 = load i64, ptr %pns_7, align 8
+  %p_ns7 = inttoptr i64 %vns_7 to ptr
+  %p_ns6 = inttoptr i64 %vns_6 to ptr
+  %p_ns5 = inttoptr i64 %vns_5 to ptr
+  %p_ns4 = inttoptr i64 %vns_4 to ptr
+  call void @kern_sgemm_nt_silu(ptr %p_ns7, ptr %p_ns6, ptr %p_ns5, ptr %p_ns4, i64 %vns_3, i64 %vns_2, i64 %vns_1)
   br label %next_step
 
 next_step:
@@ -2896,7 +3029,7 @@ next_step:
                      [ %ip1, %op_modelptr ], [ %ip1, %op_vecsptr ], [ %ip1, %op_veccount ],
                      [ %ip1, %op_iters ], [ %ip1, %op_scratch ], [ %ip1, %op_samples ],
                      [ %ip1, %op_vgram ], [ %ip1, %op_vlayer1 ], [ %ip1, %op_vlayer2 ],
-                     [ %ip1, %op_vdot64 ], [ %ip1, %op_report ], [ %ip1, %op_tr_init ], [ %ip1, %op_mk_batch ], [ %ip1, %op_embfwd ], [ %ip1, %op_embbwd ], [ %ip1, %op_sgemm_nt ], [ %ip1, %op_sgemm_tn ], [ %ip1, %op_sgemm_nn ], [ %ip1, %op_silufwd ], [ %ip1, %op_silubwd ], [ %ip1, %op_cebwd ], [ %ip1, %op_adamw ], [ %ip1, %op_gchk ], [ %ip1, %op_reptr ]
+                     [ %ip1, %op_vdot64 ], [ %ip1, %op_report ], [ %ip1, %op_tr_init ], [ %ip1, %op_mk_batch ], [ %ip1, %op_embfwd ], [ %ip1, %op_embbwd ], [ %ip1, %op_sgemm_nt ], [ %ip1, %op_sgemm_tn ], [ %ip1, %op_sgemm_nn ], [ %ip1, %op_silufwd ], [ %ip1, %op_silubwd ], [ %ip1, %op_cebwd ], [ %ip1, %op_adamw ], [ %ip1, %op_gchk ], [ %ip1, %op_reptr ], [ %ip1, %op_sgemm_nts ]
 
   %sp.next = phi i64 [ %sp, %op_call ], [ %sp, %op_exit_pop ], [ %sp_lit, %op_lit ],
                      [ %sp, %op_branch ], [ %sp_0b, %op_0branch ], [ %sp_do2, %op_do ],
@@ -2920,7 +3053,7 @@ next_step:
                      [ %sp_mp, %op_modelptr ], [ %sp_vp, %op_vecsptr ], [ %sp_vc, %op_veccount ],
                      [ %sp_it, %op_iters ], [ %sp_sc, %op_scratch ], [ %sp_sm, %op_samples ],
                      [ %vg4, %op_vgram ], [ %l15, %op_vlayer1 ], [ %l26, %op_vlayer2 ],
-                     [ %vd1, %op_vdot64 ], [ %rp5, %op_report ], [ %ti_3, %op_tr_init ], [ %mb_3, %op_mk_batch ], [ %ef_5, %op_embfwd ], [ %eb_5, %op_embbwd ], [ %nt_6, %op_sgemm_nt ], [ %tn_6, %op_sgemm_tn ], [ %nn_6, %op_sgemm_nn ], [ %sf_3, %op_silufwd ], [ %sb_4, %op_silubwd ], [ %ce_4, %op_cebwd ], [ %aw_8, %op_adamw ], [ %gc_9, %op_gchk ], [ %rt_9, %op_reptr ]
+                     [ %vd1, %op_vdot64 ], [ %rp5, %op_report ], [ %ti_3, %op_tr_init ], [ %mb_3, %op_mk_batch ], [ %ef_5, %op_embfwd ], [ %eb_5, %op_embbwd ], [ %nt_6, %op_sgemm_nt ], [ %tn_6, %op_sgemm_tn ], [ %nn_6, %op_sgemm_nn ], [ %sf_3, %op_silufwd ], [ %sb_4, %op_silubwd ], [ %ce_4, %op_cebwd ], [ %aw_8, %op_adamw ], [ %gc_9, %op_gchk ], [ %rt_9, %op_reptr ], [ %ns_7, %op_sgemm_nts ]
 
   %rsp.next = phi i64 [ %rsp_call, %op_call ], [ %rsp_ex, %op_exit_pop ], [ %rsp, %op_lit ],
                       [ %rsp, %op_branch ], [ %rsp, %op_0branch ], [ %rsp, %op_do ],
@@ -2944,7 +3077,7 @@ next_step:
                       [ %rsp, %op_modelptr ], [ %rsp, %op_vecsptr ], [ %rsp, %op_veccount ],
                       [ %rsp, %op_iters ], [ %rsp, %op_scratch ], [ %rsp, %op_samples ],
                       [ %rsp, %op_vgram ], [ %rsp, %op_vlayer1 ], [ %rsp, %op_vlayer2 ],
-                      [ %rsp, %op_vdot64 ], [ %rsp, %op_report ], [ %rsp, %op_tr_init ], [ %rsp, %op_mk_batch ], [ %rsp, %op_embfwd ], [ %rsp, %op_embbwd ], [ %rsp, %op_sgemm_nt ], [ %rsp, %op_sgemm_tn ], [ %rsp, %op_sgemm_nn ], [ %rsp, %op_silufwd ], [ %rsp, %op_silubwd ], [ %rsp, %op_cebwd ], [ %rsp, %op_adamw ], [ %rsp, %op_gchk ], [ %rsp, %op_reptr ]
+                      [ %rsp, %op_vdot64 ], [ %rsp, %op_report ], [ %rsp, %op_tr_init ], [ %rsp, %op_mk_batch ], [ %rsp, %op_embfwd ], [ %rsp, %op_embbwd ], [ %rsp, %op_sgemm_nt ], [ %rsp, %op_sgemm_tn ], [ %rsp, %op_sgemm_nn ], [ %rsp, %op_silufwd ], [ %rsp, %op_silubwd ], [ %rsp, %op_cebwd ], [ %rsp, %op_adamw ], [ %rsp, %op_gchk ], [ %rsp, %op_reptr ], [ %rsp, %op_sgemm_nts ]
 
   %lsp.next = phi i64 [ %lsp, %op_call ], [ %lsp, %op_exit_pop ], [ %lsp, %op_lit ],
                       [ %lsp, %op_branch ], [ %lsp, %op_0branch ], [ %lsp_do, %op_do ],
@@ -2968,7 +3101,7 @@ next_step:
                       [ %lsp, %op_modelptr ], [ %lsp, %op_vecsptr ], [ %lsp, %op_veccount ],
                       [ %lsp, %op_iters ], [ %lsp, %op_scratch ], [ %lsp, %op_samples ],
                       [ %lsp, %op_vgram ], [ %lsp, %op_vlayer1 ], [ %lsp, %op_vlayer2 ],
-                      [ %lsp, %op_vdot64 ], [ %lsp, %op_report ], [ %lsp, %op_tr_init ], [ %lsp, %op_mk_batch ], [ %lsp, %op_embfwd ], [ %lsp, %op_embbwd ], [ %lsp, %op_sgemm_nt ], [ %lsp, %op_sgemm_tn ], [ %lsp, %op_sgemm_nn ], [ %lsp, %op_silufwd ], [ %lsp, %op_silubwd ], [ %lsp, %op_cebwd ], [ %lsp, %op_adamw ], [ %lsp, %op_gchk ], [ %lsp, %op_reptr ]
+                      [ %lsp, %op_vdot64 ], [ %lsp, %op_report ], [ %lsp, %op_tr_init ], [ %lsp, %op_mk_batch ], [ %lsp, %op_embfwd ], [ %lsp, %op_embbwd ], [ %lsp, %op_sgemm_nt ], [ %lsp, %op_sgemm_tn ], [ %lsp, %op_sgemm_nn ], [ %lsp, %op_silufwd ], [ %lsp, %op_silubwd ], [ %lsp, %op_cebwd ], [ %lsp, %op_adamw ], [ %lsp, %op_gchk ], [ %lsp, %op_reptr ], [ %lsp, %op_sgemm_nts ]
   br label %dispatch
 
 vm_halt:
@@ -3183,6 +3316,7 @@ define internal void @init_dict() {
   call void @dict_add(ptr @wn_adamw,    i64 100)
   call void @dict_add(ptr @wn_gchk,     i64 101)
   call void @dict_add(ptr @wn_reptr,    i64 102)
+  call void @dict_add(ptr @wn_sgemm_nts, i64 103)
   ret void
 }
 
@@ -3229,7 +3363,7 @@ do_const:
   %sp_c = load i64, ptr @dstack_sp, align 8
   %sp_c1 = sub nsw i64 %sp_c, 1
   store i64 %sp_c1, ptr @dstack_sp, align 8
-  %pc = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp_c1
+  %pc = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp_c1
   %cval = load i64, ptr %pc, align 8
   call void @dict_add_kind(ptr @tok_buf, i64 %cval, i8 1)
   br label %loop
@@ -3241,7 +3375,7 @@ chk_var:
 do_var:
   %has_vn = call i1 @next_token(ptr %src, i64 %len, ptr %pos)
   %uh = load i64, ptr @user_here, align 8
-  %vptr = getelementptr inbounds [65536 x i8], ptr @user_mem, i64 0, i64 %uh
+  %vptr = getelementptr inbounds [4096 x i8], ptr @user_mem, i64 0, i64 %uh
   %vaddr = ptrtoint ptr %vptr to i64
   %uh1 = add nuw nsw i64 %uh, 8
   store i64 %uh1, ptr @user_here, align 8
@@ -3269,7 +3403,7 @@ do_else:
   call void @emit_cell(i64 0)
   %patch_if = call i64 @cpop()
   %h_el_after = load i64, ptr @here, align 8
-  %pp_if = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %patch_if
+  %pp_if = getelementptr inbounds [4096 x i64], ptr @code, i64 0, i64 %patch_if
   store i64 %h_el_after, ptr %pp_if, align 8
   call void @cpush(i64 %h_el)
   br label %loop
@@ -3281,7 +3415,7 @@ chk_then:
 do_then:
   %patch_th = call i64 @cpop()
   %h_th = load i64, ptr @here, align 8
-  %pp_th = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %patch_th
+  %pp_th = getelementptr inbounds [4096 x i64], ptr @code, i64 0, i64 %patch_th
   store i64 %h_th, ptr %pp_th, align 8
   br label %loop
 
@@ -3330,9 +3464,9 @@ lookup_word:
   br i1 %found, label %word_found, label %try_num
 
 word_found:
-  %opp_w = getelementptr inbounds [512 x i64], ptr @dict_ops, i64 0, i64 %didx
+  %opp_w = getelementptr inbounds [256 x i64], ptr @dict_ops, i64 0, i64 %didx
   %op = load i64, ptr %opp_w, align 8
-  %kp_w = getelementptr inbounds [512 x i8], ptr @dict_kind, i64 0, i64 %didx
+  %kp_w = getelementptr inbounds [256 x i8], ptr @dict_kind, i64 0, i64 %didx
   %dk = load i8, ptr %kp_w, align 1
   %is_inline_const = icmp eq i8 %dk, 1
   br i1 %is_inline_const, label %inline_const, label %normal_word
@@ -3349,7 +3483,7 @@ compile_ic:
 
 push_ic:
   %sp_ic = load i64, ptr @dstack_sp, align 8
-  %dp_ic = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp_ic
+  %dp_ic = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp_ic
   store i64 %op, ptr %dp_ic, align 8
   %sp_ic1 = add nuw nsw i64 %sp_ic, 1
   store i64 %sp_ic1, ptr @dstack_sp, align 8
@@ -3371,7 +3505,7 @@ chk_fuse_add:
 
 chk_prev_lit:
   %hm2 = sub nsw i64 %h_fa, 2
-  %p_hm2 = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %hm2
+  %p_hm2 = getelementptr inbounds [4096 x i64], ptr @code, i64 0, i64 %hm2
   %prev_op = load i64, ptr %p_hm2, align 8
   %was_lit = icmp eq i64 %prev_op, 1
   br i1 %was_lit, label %do_fuse_add, label %emit_normal_op
@@ -3405,7 +3539,7 @@ compile_num:
 
 push_num:
   %sp_n = load i64, ptr @dstack_sp, align 8
-  %dp_n = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %sp_n
+  %dp_n = getelementptr inbounds [256 x i64], ptr @dstack, i64 0, i64 %sp_n
   store i64 %nval, ptr %dp_n, align 8
   %sp_n1 = add nuw nsw i64 %sp_n, 1
   store i64 %sp_n1, ptr @dstack_sp, align 8
