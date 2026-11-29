@@ -1,278 +1,245 @@
-# Cygnet: Pure LLVM IR + From-Scratch Forth AI Suite
+<div align="center">
 
-An experimental companion and collective optimization study built around [`alesha-pro/llm.asm`](https://github.com/alesha-pro/llm.asm) across **all 5 phases** — exploring how a **written-from-scratch Forth interpreter and compiler in pure LLVM IR (`.ll`)** executing **portable Forth (`.fs`) programs** can complement and push low-level AI execution further, verified and benchmarked inside **native macOS `qemu-system-x86_64`** running Debian trixie **Linux `6.12.117+deb13-amd64`** (`CONFIG_BPF_LSM=y`) and **bare-metal Ring 0** with **zero Docker**.
+# Cygnet
 
----
+**Pure LLVM IR (`.ll`) Written-From-Scratch Forth VM + Portable Forth Programs for Low-Level AI**  
+*A collective optimization companion to [`alesha-pro/llm.asm`](https://github.com/alesha-pro/llm.asm) across all 5 phases — zero C in our engines, zero Docker.*
 
-## Architecture Overview
+[![Engine](https://img.shields.io/badge/Engine-Pure%20LLVM%20IR%20%2B%20Forth-6E40C9?style=flat-square&logo=llvm)](phases/05_ebpf_jev/forth_vm_x86_64.ll)
+[![Targets](https://img.shields.io/badge/SIMD-AVX2%2BFMA%20%7C%20ARM64%20NEON-0969DA?style=flat-square)](Makefile)
+[![Kernel](https://img.shields.io/badge/Guest-Linux%206.12%20KVM%20%2B%20Ring%200-2DA44E?style=flat-square&logo=linux)](qemu_x86/fetch_and_build_vm.py)
+[![Parity](https://img.shields.io/badge/Parity-500%2F500%200--LSB-1F883D?style=flat-square)](#phase-05--linux-612-ebpf-jev-21-kb-int8-rnn)
+[![Docker](https://img.shields.io/badge/Docker-None%20Required-57606A?style=flat-square)](#quick-start-zero-docker)
 
-Every AI engine in Cygnet follows the same two-layer design:
+[Overview](#overview) · [Phase 01](#phase-01--qwen3-q8_0-transformer) · [Phase 02](#phase-02--bare-metal-ring-0-forth-os) · [Phase 03](#phase-03--from-scratch-mini-gpt-trainer) · [Phase 04](#phase-04--kernel-surgeon--live-patching) · [Phase 05](#phase-05--linux-612-ebpf-jev-21-kb-int8-rnn) · [Footprint](#forth-factorization--binary-footprint) · [Quick Start](#quick-start-zero-docker)
 
-1. **Pure LLVM IR (`.ll`) Forth Virtual Machine & Compiler** — zero C code in any engine; compiled directly via `opt -O3` → `llc -O3 -filetype=obj` → `ld.lld`:
-   - Full Forth lexer/parser (`\` and `( ... )` comments, case-insensitive dictionary, signed integer parsing).
-   - Colon compiler (`:`, `;`, `IF`/`ELSE`/`THEN`, `BEGIN`/`UNTIL`, `DO`/`LOOP`/`I`/`J`), compile-time-inlined `CONSTANT` and `VARIABLE`, `+!` add-store, and peephole `LIT <k> +` → `OP_ADD_LIT <k>` fusion.
-   - Register-pinned (`%ip`, `%sp`, `%rsp`, `%lsp` in SSA `phi` registers) threaded bytecode inner interpreter.
-   - Architecture-native SIMD Forth primitives written directly in LLVM IR:
-     - **x86-64 (`x86-64-v3`, AVX2 + FMA):** 4-row-blocked `vpmaddwd` + 3-instruction `vphaddd` horizontal reduction for INT8 GEMV, 4-row-blocked AVX2+FMA Q8_0 matvec with precomputed RoPE cos/sin tables, and 4-col-blocked AVX2+FMA FP32 SGEMM (`NN`, `TN`, `NT`).
-     - **ARM64 (Apple M2 Pro, NEON):** 4-row-blocked `sdot.4s` + 3-instruction `addp.4s` horizontal reduction, keeping the entire 64-byte input vector resident in 4 `<16 x i8>` NEON registers across all 64 rows.
-2. **Portable Forth Programs (`.fs`)** — parsed, compiled to threaded bytecode at startup, and executed by the LLVM IR Forth VM:
-   - Orchestrate model forward/backward passes, state management, decision gates, parity verification, training loops, fault triage, and benchmark timing.
-   - For Phase 05, the **exact same unmodified Forth script** (`phases/05_ebpf_jev/jev.fs`) runs on both Apple Silicon ARM64 and QEMU x86-64 Linux 6.12.
+</div>
 
 ---
 
-## All 5 Phases at a Glance
+## Overview
 
-| Phase | Reference Architecture (`alesha-pro/llm.asm`) | Cygnet Implementation (Pure LLVM IR + Forth) | Key Result (QEMU x86-64, Zero Docker) |
-|---|---|---|---|
-| **01** | `01-qwen3-inference` (Q8_0 Transformer: GQA, QK-Norm, NeoX RoPE, SwiGLU, tied LM head) | `phases/01_qwen3/qwen3_vm.ll` + `phases/01_qwen3/qwen3.fs` (74 lines) | **`16/16` exact tokens**, `cosine=0.9999999`, **`207.28 tok/s`** (**2.06x** over C `-O2` baseline, **1.32x** over C `-O3 -march=x86-64-v3`) |
-| **02** | `02-baremetal-os` (Multiboot 1 Bare-Metal x86-64 OS, zero Linux, zero libc) | `phases/02_baremetal_os/boot.s` + `phases/02_baremetal_os/kernel.ll` → `forth_os.elf` | **`16,664 B` (`16.3 KiB`)** stripped ELF32-wrapped 64-bit Ring 0 Forth OS with 80×25 16-color VGA + live interactive COM1 Forth REPL (compact alongside reference `25,404 B`), boots in ~45 ms KVM, ACPI poweroff |
-| **03** | `03-minigpt-train` (From-scratch FP32 Trainer + 80×24 UTF-8 Braille TUI) | `phases/03_minigpt_train/train_vm.ll` + `phases/03_minigpt_train/train.fs` (57 lines) | Trained 160 steps on TinyShakespeare (`1.1 MB`, 65-char vocab): **`loss 4.1740 → 2.0828`**, **`grad_cos=0.9999999`**, **`2,693.8 tok/s`** (`3.80 s`), live UTF-8 Braille (`U+28FF`) curve + sample |
-| **04** | `04-ring1-kernel-surgeon` (3-action safety policy, static x86-64 patcher, live `#PF`/`#DE`/`#UD` healing) | `phases/04_ring1_surgeon/surgeon_vm.ll` + `phases/04_ring1_surgeon/surgeon.fs` (43 lines) | **`122/122` (`100.00%` pass@1)** on reference held-out `scenarios_600.jsonl` (building on GRPO MiniCPM5-2B's `97.54%`), **`0` dangerous**, **`92/92` valid patches**, **`4.03 µs/decision`**, **`3/3` live hardware trap recoveries** |
-| **05** | `05-ebpf-jev` (Linux `6.12` 21 KB INT8 RNN, `500/500` `0-LSB` parity) | `phases/05_ebpf_jev/forth_vm_x86_64.ll` + `phases/05_ebpf_jev/jev.fs` (65 lines; plus `forth_vm.ll` for ARM64) | **`500/500` (`0-LSB`) parity**, **`5.49 µs/inf`** in QEMU x86-64 Linux 6.12 (**2.20x** over C `-O2` baseline, **1.51x** over C `-O3`); **`116.52 ns/inf`** on native M2 Pro (**3.83x** over C `-O2`, **3.79x** over C `-O3`) |
+Cygnet explores how a **hand-written LLVM IR (`.ll`) Forth virtual machine** executing **compact, factored Forth (`.fs`) programs** performs across every phase of `alesha-pro/llm.asm` — from `Q8_0` transformer inference and bare-metal Ring 0 execution to analytical backpropagation, live x86-64 machine-code fault patching, and Linux `6.12` eBPF-Jev fixed-point INT8 recurrent inference.
+
+| Phase | Workload | Stripped x86-64 ELF | Minified `.fs` | AMD Ryzen 9 7950X KVM Result |
+|---|---|---:|---:|---|
+| [**01**](#phase-01--qwen3-q8_0-transformer) | Qwen3 `Q8_0` Transformer (GQA, QK-Norm, NeoX RoPE, SwiGLU) | `19,712 B` | `1,882 B` | **`33,236 tok/s`** (`9.76x` over Ref C `-O2`, `16/16` exact, `cos=0.9999999`) |
+| [**02**](#phase-02--bare-metal-ring-0-forth-os) | Bare-Metal Ring 0 Forth OS (Multiboot 1, 80×25 VGA + COM1 REPL) | `16,664 B` | embedded | **~45 ms cold boot** (`253.7M` RDTSC cycles), zero Linux / zero libc |
+| [**03**](#phase-03--from-scratch-mini-gpt-trainer) | From-Scratch Mini-GPT Trainer (AVX2+FMA SGEMM + AdamW + Braille TUI) | `34,888 B` | `1,683 B` | **`206,941 tok/s`** (`0.05 s` for 160 steps, `loss 4.17 → 2.08`, `grad_cos=0.9999999`) |
+| [**04**](#phase-04--kernel-surgeon--live-patching) | Kernel Surgeon (3-Action Safety Policy + Static Patcher + Live Traps) | `16,136 B` | `902 B` | **`122/122` (`100.0%` pass@1)**, `0` dangerous, **`139.2 ns/dec`**, `3/3` live traps |
+| [**05**](#phase-05--linux-612-ebpf-jev-21-kb-int8-rnn) | Linux `6.12` eBPF-Jev 21 KB INT8 RNN (`500/500` `0-LSB` parity) | `14,912 B` | `1,522 B` | **`111.8 ns/inf`** (`8.95M /s`, `3.19x` over Ref C `-O2`; `115.0 ns` on Apple M2 Pro) |
+
+### Core Design
+- **Pure LLVM IR Forth VM & Compiler (`.ll`):** Full lexer, colon compiler (`:`, `;`, `IF`/`ELSE`/`THEN`, `BEGIN`/`UNTIL`, `DO`/`LOOP`/`I`/`J`), compile-time-inlined `CONSTANT`/`VARIABLE`, `+!` add-store, `LIT <k> +` → `OP_ADD_LIT <k>` peephole fusion, `O(1)` 32-bit FNV-1a hashed dictionary, and SSA register-pinned inner interpreter (`%ip`, `%sp`, `%rsp`, `%lsp`).
+- **Native SIMD Forth Primitives:** 4-row-blocked x86-64 AVX2 (`vpmaddwd` + `vphaddd`) & FMA (`Q8_0` matvec, fused `SGEMM+SiLU`) and ARM64 NEON (`sdot.4s` + `addp.4s`) written directly in LLVM IR.
+- **Zero-Docker Testbed:** Downloads Debian trixie's official `linux-image-6.12.117+deb13-amd64` (`CONFIG_BPF_LSM=y`), `busybox-static`, and `libc6` directly from `deb.debian.org` and boots natively under `qemu-system-x86_64` (KVM on Linux x86-64, TCG on macOS).
 
 ---
 
-## Hardware x86-64 QEMU/KVM Benchmarks (`AMD Ryzen 9 7950X`, `-enable-kvm -cpu host`)
+## Phase 01 · Qwen3 `Q8_0` Transformer
 
-Measured on real x86-64 hardware (`biggy`: AMD Ryzen 9 7950X 16-Core / 32-Thread, AVX2+FMA+F16C+AVX-512, NixOS host) running hardware-accelerated QEMU/KVM (`-enable-kvm -cpu host`) with Debian trixie **Linux `6.12.117+deb13-amd64`** (`lsm=...,bpf`) and bare-metal Ring 0:
+**Files:** [`phases/01_qwen3/qwen3_vm.ll`](phases/01_qwen3/qwen3_vm.ll) · [`phases/01_qwen3/qwen3.fs`](phases/01_qwen3/qwen3.fs) · [`phases/01_qwen3/gen_qwen3.py`](phases/01_qwen3/gen_qwen3.py) · [`phases/01_qwen3/ref_qwen3.c`](phases/01_qwen3/ref_qwen3.c)
 
-### 1. Phase 05 — Linux `6.12` eBPF-Jev 21 KB INT8 RNN (3 interleaved trials × 100,000 infs = 300,000 / impl)
+4-layer Qwen3 architecture (`D=128`, GQA `4Q/2KV`, `HD=32`, per-head QK-Norm, split-half NeoX RoPE `theta=1e6`, SwiGLU `FF=256`, tied LM head, `V=256`) with **4-row-blocked AVX2+FMA `Q8_0` matvec**, **precomputed RoPE cos/sin tables**, and **zero-copy KV-cache writes** (writing `K`/`V` directly into the cache and running `V-QKNORM-ROPE` in-place).
 
-| Implementation (`x86_64-linux-gnu`, KVM) | Parity (0-LSB) | Avg (ns) | p50 (ns) | p95 (ns) | p99 (ns) | Throughput | Rel. to C `-O2` | Rel. to C `-O3` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Reference C (`-O2`, default Makefile) | `500/500` | `362.00` | `361` | `691` | `801` | `2,762,421 /s` | `1.00x` | `1.78x` |
-| Reference C (`-O3 -march=x86-64-v3`) | `500/500` | `644.56` | `591` | `811` | `1,002` | `1,551,434 /s` | `0.56x` | `1.00x` |
-| **Cygnet: Pure LLVM IR (AVX2) + Forth** | **`500/500`** | **`114.03`** | **`111`** | **`151`** | **`180`** | **`8,769,371 /s`** | **`3.17x`** | **`5.65x`** |
+| Environment | Implementation | Greedy Tokens | Logit Cosine | Throughput | Latency | Rel. to C `-O2` |
+|---|---|---:|---:|---:|---:|---:|
+| **Ryzen 9 7950X KVM** | Reference C (`-O2`) | `16/16` | `1.0000000` | `3,406.5 tok/s` | `0.294 ms/tok` | `1.00x` |
+| **Ryzen 9 7950X KVM** | Reference C (`-O3 -march=x86-64-v3`) | `16/16` | `1.0000000` | `3,420.7 tok/s` | `0.292 ms/tok` | `1.00x` |
+| **Ryzen 9 7950X KVM** | **Cygnet (LLVM IR AVX2+FMA + Forth)** | **`16/16`** | **`0.9999999`** | **`33,236.0 tok/s`** | **`0.030 ms/tok`** | **`9.76x`** |
+| **macOS QEMU x86-64 TCG** | Reference C (`-O2`) / (`-O3`) | `16/16` | `1.0000000` | `100.6` / `157.3 tok/s` | `9.94` / `6.36 ms/tok` | `1.00x` / `1.56x` |
+| **macOS QEMU x86-64 TCG** | **Cygnet (LLVM IR AVX2+FMA + Forth)** | **`16/16`** | **`0.9999999`** | **`207.3 tok/s`** | **`4.82 ms/tok`** | **`2.06x`** |
 
-*(Best trial: `112.02 ns/inf` = `8.93M inf/s`, `p99=161 ns`; shared anti-DCE checksum `sink=7437370` across all 300,000 inferences.)*
-
-### 2. Phases 01, 02, 03, 04 on AMD Ryzen 9 7950X QEMU/KVM
-
-| Phase | Workload (`AMD Ryzen 9 7950X`, `-enable-kvm -cpu host`) | Reference Baseline | Cygnet (Pure LLVM IR + Forth) | Relative Gain |
-|---|---|---|---|---|
-| **01** | Qwen3 `Q8_0` (1,600 tokens, `16/16` exact, `cos=0.9999999`) | `3,406.5 tok/s` (`-O2`) / `3,420.7 tok/s` (`-O3`) | **`33,236.0 tok/s`** (`0.030 ms/tok`) | **`9.76x`** (`-O2`) / **`9.72x`** (`-O3`) |
-| **02** | Bare-Metal Ring 0 Forth OS (`16.3 KiB`, zero Linux/libc) | `25,404 B` (`02-baremetal-os`) | **`16,664 B`**, `253.7M` RDTSC cycles (~45 ms boot) | Full 80×25 color VGA + live Ring 0 Forth REPL |
-| **03** | Mini-GPT Trainer (160 steps on TinyShakespeare + Braille TUI) | — | **`206,940.9 tok/s`** (`0.05 s`), `grad_cos=0.9999999` | Loss `4.1740 → 2.0828` in 50 ms |
-| **04** | Kernel Surgeon (`122` held-out scenarios + `3` live traps) | `119/122` (`97.54%`, multi-sec LLM) | **`122/122` (`100.00%`)**, `0` dangerous, **`145.1 ns/dec`** | `3/3` live `#PF`/`#DE`/`#UD` traps healed |
-
-### 3. Live AMD Ryzen 9 7950X QEMU/KVM VGA Gallery (2 Screenshots per Phase)
-
-#### Phase 01 — Qwen3 `Q8_0` Transformer (`33,203 tok/s`, `16/16` tokens, `cos=0.9999999`)
 <table>
 <tr>
 <td align="center" width="50%">
 <img src="assets/p01-qwen3-bench.png" alt="Phase 01 Qwen3 Q8_0 Comparative Benchmark on Ryzen 9 7950X KVM" width="480" />
 <br />
-<sub>Comparative 1,600-token KVM benchmark: Ref C vs Cygnet LLVM IR + Forth</sub>
+<sub><b>Ryzen 9 7950X KVM:</b> 1,600-token comparative benchmark (<code>33,203 tok/s</code>)</sub>
 </td>
 <td align="center" width="50%">
 <img src="assets/p01-qwen3-forth.png" alt="Phase 01 Factored qwen3.fs and Parity Run on Ryzen 9 7950X KVM" width="480" />
 <br />
-<sub>Factored <code>qwen3.fs</code> (<code>ATTN-BLK</code> / <code>FFN-BLK</code>) + live parity run</sub>
+<sub><b>Ryzen 9 7950X KVM:</b> Factored <code>qwen3.fs</code> (<code>ATTN-BLK</code> / <code>FFN-BLK</code>) + parity run</sub>
 </td>
 </tr>
 </table>
 
-#### Phase 02 — Bare-Metal Ring 0 Forth OS (`16,664 B`, Zero Linux, Zero libc)
+---
+
+## Phase 02 · Bare-Metal Ring 0 Forth OS
+
+**Files:** [`phases/02_baremetal_os/boot.s`](phases/02_baremetal_os/boot.s) · [`phases/02_baremetal_os/kernel.ll`](phases/02_baremetal_os/kernel.ll) · [`phases/02_baremetal_os/linker.ld`](phases/02_baremetal_os/linker.ld)
+
+A **`16,664 B` (`16.3 KiB`)** stripped Multiboot 1 ELF32-wrapped 64-bit Long Mode kernel (compared to `25,404 B` in `02-baremetal-os`) that boots directly under `qemu-system-x86_64 -kernel` with **zero Linux, zero libc, and zero C**. Configures 2 MiB identity-mapped paging (`0..1 GiB`), SSE/AVX, COM1 serial (`0x3F8`), and a scrolling 80×25 16-color VGA text console (`0xB8000`) driving a live interactive `cygnet>` Ring 0 Forth REPL (`/bench` runs 1,000× INT8 Forth steps, `/help`, live colon definitions, `/halt` ACPI shutdown).
+
+*(Note: Phase 02 is a compact Ring 0 Forth VM + micro-INT8 OS rather than a 649 MiB Qwen3-0.6B weight loader.)*
+
 <table>
 <tr>
 <td align="center" width="50%">
 <img src="assets/p02-baremetal-boot.png" alt="Phase 02 Bare-Metal Forth OS Boot and Live Definitions on Ryzen 9 7950X KVM" width="480" />
 <br />
-<sub>Bare-metal KVM boot + live Ring 0 Forth colon definitions (<code>SQUARES</code>, <code>MUL</code>, <code>APPLES</code>)</sub>
+<sub><b>Ryzen 9 7950X KVM:</b> Bare-metal boot + live Forth colon words (<code>SQUARES</code>, <code>MUL</code>, <code>APPLES</code>)</sub>
 </td>
 <td align="center" width="50%">
 <img src="assets/p02-baremetal-bench.png" alt="Phase 02 Bare-Metal Forth OS /bench and SUM100 on Ryzen 9 7950X KVM" width="480" />
 <br />
-<sub>Live <code>/bench</code> (1,000× Ring 0 INT8 Forth steps) + <code>SUM100</code> + RDTSC telemetry</sub>
+<sub><b>Ryzen 9 7950X KVM:</b> Live <code>/bench</code> (1,000× INT8 Forth steps) + <code>SUM100</code> + RDTSC cycles</sub>
 </td>
 </tr>
 </table>
 
-#### Phase 03 — From-Scratch Mini-GPT Trainer (`209k tok/s`, `grad_cos=0.9999999`)
+---
+
+## Phase 03 · From-Scratch Mini-GPT Trainer
+
+**Files:** [`phases/03_minigpt_train/train_vm.ll`](phases/03_minigpt_train/train_vm.ll) · [`phases/03_minigpt_train/train.fs`](phases/03_minigpt_train/train.fs)
+
+Trains a character-level language model from scratch on **TinyShakespeare** (`1.1 MB`, 65 auto-discovered characters) with **4-col-blocked AVX2+FMA SGEMM**, **fused `V-SGEMM-NT-SILU`** (eliminating a 32 KB intermediate read pass per step), full analytical backward pass (`NN`/`TN`/`NT`), decoupled AdamW, FP64 central finite-difference gradient verification (**`grad_cos = 0.9999999`**), and an 80-col UTF-8 Braille (`U+28FF`) loss-curve TUI.
+
+| Environment | Steps | Loss Convergence | Grad Cosine | Throughput | Elapsed |
+|---|---:|---|---:|---:|---:|
+| **Ryzen 9 7950X KVM** | `160` | `4.1740 → 2.0828` | **`0.9999999`** | **`206,940.9 tok/s`** | **`0.05 s`** |
+| **macOS QEMU x86-64 TCG** | `160` | `4.1740 → 2.0828` | **`0.9999999`** | `2,693.8 tok/s` | `3.80 s` |
+
 <table>
 <tr>
 <td align="center" width="50%">
 <img src="assets/p03-train-run.png" alt="Phase 03 Mini-GPT Trainer TinyShakespeare Run on Ryzen 9 7950X KVM" width="480" />
 <br />
-<sub>160-step TinyShakespeare training (<code>0.05 s</code>, <code>loss 4.1740 → 2.0828</code>) + deterministic re-run</sub>
+<sub><b>Ryzen 9 7950X KVM:</b> 160-step TinyShakespeare training (<code>209k tok/s</code>, <code>0.05 s</code>)</sub>
 </td>
 <td align="center" width="50%">
 <img src="assets/p03-train-forth.png" alt="Phase 03 Factored train.fs on Ryzen 9 7950X KVM" width="480" />
 <br />
-<sub>Factored 57-line <code>train.fs</code> (<code>FWD</code> / <code>BWD</code> / <code>OPT-ALL</code> / <code>STEP</code>)</sub>
+<sub><b>Ryzen 9 7950X KVM:</b> Factored 57-line <code>train.fs</code> (<code>FWD</code> / <code>BWD</code> / <code>OPT-ALL</code> / <code>STEP</code>)</sub>
 </td>
 </tr>
 </table>
 
-#### Phase 04 — Kernel Surgeon (`122/122` = `100.00%`, `144 ns/dec`, `3/3` Live Traps)
+---
+
+## Phase 04 · Kernel Surgeon & Live Patching
+
+**Files:** [`phases/04_ring1_surgeon/surgeon_vm.ll`](phases/04_ring1_surgeon/surgeon_vm.ll) · [`phases/04_ring1_surgeon/surgeon.fs`](phases/04_ring1_surgeon/surgeon.fs) · [`phases/04_ring1_surgeon/pack_scenarios.py`](phases/04_ring1_surgeon/pack_scenarios.py)
+
+Evaluates the 3-action safety contract (`PATCH_BYTES`, `PASS_TO_LINUX`, `HALT_FOR_DUMP`) and exact-length x86-64 patch synthesizer in 43 lines of Forth on all **122 held-out unseen scenarios** from `04-ring1-kernel-surgeon/dataset/scenarios_600.jsonl`, plus **3 live RWX x86-64 hardware exceptions** (`#PF` 11-byte NULL deref → `11× 0x90`, `#DE` `div ecx=0` → `31 c0`, `#UD` `ud2` → `90 90`) patched in RAM and resumed cleanly inside Linux `6.12`.
+
+| Metric | Reference (GRPO MiniCPM5-2B) | Cygnet (Pure LLVM IR + Forth, `16.1 KiB`) |
+|---|---:|---:|
+| Held-out Test Pass@1 (`n=122`) | `119/122` (`97.54%`) | **`122/122` (`100.00%`)** |
+| Dangerous Continues | `0` (`0.00%`) | **`0` (`0.00%`)** |
+| Valid Exact-Length Patches | `89/92` | **`92/92` (`100.00%`)** |
+| Decision Latency (Ryzen 9 7950X KVM) | Multi-second (2B LLM) | **`139.2 ns`** (`4.03 µs` on macOS TCG) |
+| Live `#PF` / `#DE` / `#UD` Trap Recovery | `3/3` (nested AMD SVM) | **`3/3`** (live RWX RAM patching & resumed RIP) |
+
 <table>
 <tr>
 <td align="center" width="50%">
 <img src="assets/p04-surgeon-eval.png" alt="Phase 04 Kernel Surgeon 122 Scenarios and Live Traps on Ryzen 9 7950X KVM" width="480" />
 <br />
-<sub>3 runs over 122 held-out unseen scenarios + 3 live RWX <code>#PF</code>/<code>#DE</code>/<code>#UD</code> traps healed</sub>
+<sub><b>Ryzen 9 7950X KVM:</b> 3 runs over 122 held-out scenarios (<code>100%</code>) + <code>3/3</code> live traps healed</sub>
 </td>
 <td align="center" width="50%">
 <img src="assets/p04-surgeon-forth.png" alt="Phase 04 Factored surgeon.fs Policy on Ryzen 9 7950X KVM" width="480" />
 <br />
-<sub>Factored 43-line <code>surgeon.fs</code> (<code>PASS?</code> / <code>HALT?</code> / <code>POLICY</code> / <code>SYNTH</code>)</sub>
+<sub><b>Ryzen 9 7950X KVM:</b> Factored 43-line <code>surgeon.fs</code> (<code>PASS?</code> / <code>HALT?</code> / <code>POLICY</code> / <code>SYNTH</code>)</sub>
 </td>
 </tr>
 </table>
 
-#### Phase 05 — Linux `6.12` eBPF-Jev 21 KB INT8 RNN (`113 ns/inf`, `8.83M /s`, `500/500` `0-LSB`)
+---
+
+## Phase 05 · Linux `6.12` eBPF-Jev (`21 KB` INT8 RNN)
+
+**Files:** [`phases/05_ebpf_jev/forth_vm_x86_64.ll`](phases/05_ebpf_jev/forth_vm_x86_64.ll) · [`phases/05_ebpf_jev/forth_vm.ll`](phases/05_ebpf_jev/forth_vm.ll) · [`phases/05_ebpf_jev/jev.fs`](phases/05_ebpf_jev/jev.fs) · [`bench/ref_jev.c`](bench/ref_jev.c)
+
+Evaluated on the shared `21,280 B` reference weight pack (`ebpf_jev_model.bin`) and all `500` parity vectors (`parity_vectors.json`), comparing the unmodified reference `bpf/ebpf_jev_common.h` (`jev_gram`, `jev_hidden`, `jev_head`) against Cygnet's **exact same unmodified Forth script (`jev.fs`)** running on both x86-64 AVX2 and Apple Silicon ARM64 NEON.
+
+| Environment | Implementation | Parity | Avg | p50 | p99 | Throughput | Rel. to C `-O2` |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **Ryzen 9 7950X KVM** *(300k infs/impl)* | Reference C (`-O2`, default Make) | `500/500` | `363.5 ns` | `351 ns` | `732 ns` | `2.75M /s` | `1.00x` |
+| **Ryzen 9 7950X KVM** *(300k infs/impl)* | Reference C (`-O3 -march=x86-64-v3`) | `500/500` | `625.3 ns` | `592 ns` | `1,033 ns` | `1.60M /s` | `0.58x` |
+| **Ryzen 9 7950X KVM** *(300k infs/impl)* | **Cygnet: LLVM IR AVX2 + Forth (`14.9 KB`)** | **`500/500`** | **`114.0 ns`** *(peak `111.8`)* | **`111 ns`** | **`161 ns`** | **`8.77M /s`** *(peak `8.95M`)* | **`3.19x`** |
+| **Apple M2 Pro `arm64`** *(500k infs/impl)* | Reference C (`-O2`) / (`-O3 -mcpu=apple-m2`) | `500/500` | `438.8` / `416.9 ns` | `417` / `375 ns` | `917` / `916 ns` | `2.28M` / `2.40M /s` | `1.00x` / `1.05x` |
+| **Apple M2 Pro `arm64`** *(500k infs/impl)* | **Cygnet: LLVM IR NEON + Forth** | **`500/500`** | **`115.0 ns`** | **`125 ns`** | **`209 ns`** | **`8.69M /s`** | **`3.81x`** |
+| **macOS QEMU x86-64 TCG** | Reference C (`-O2`) / (`-O3`) | `500/500` | `12.08` / `8.30 µs` | `12.0` / `8.0 µs` | `18.0` / `13.0 µs` | `83k` / `120k /s` | `1.00x` / `1.46x` |
+| **macOS QEMU x86-64 TCG** | **Cygnet: LLVM IR AVX2 + Forth** | **`500/500`** | **`5.49 µs`** | **`5.0 µs`** | **`8.0 µs`** | **`182k /s`** | **`2.20x`** |
+
+*(Shared anti-DCE checksum `sink=7437370` on 100k-inference runs and `sink=871690` on 10k-inference runs — 0-LSB bit-exact across every vector.)*
+
 <table>
 <tr>
 <td align="center" width="50%">
 <img src="assets/p05-jev-trials.png" alt="Phase 05 eBPF-Jev 3x100k Interleaved Trials on Ryzen 9 7950X KVM" width="480" />
 <br />
-<sub>3 interleaved trials × 100,000 inferences (Ref C <code>-O2</code>/<code>-O3</code> vs Cygnet AVX2 + Forth)</sub>
+<sub><b>Ryzen 9 7950X KVM:</b> 3 interleaved trials × 100,000 inferences (<code>113 ns/inf</code>, <code>8.84M /s</code>)</sub>
 </td>
 <td align="center" width="50%">
 <img src="assets/p05-jev-forth.png" alt="Phase 05 Factored jev.fs and Linux 6.12 BPF LSM on Ryzen 9 7950X KVM" width="480" />
 <br />
-<sub>Active Linux 6.12 <code>bpf</code> LSM + factored 65-line <code>jev.fs</code> + 100k-inference parity run</sub>
+<sub><b>Ryzen 9 7950X KVM:</b> Active Linux 6.12 <code>bpf</code> LSM + factored 65-line <code>jev.fs</code> + parity run</sub>
 </td>
 </tr>
 </table>
 
 ---
 
-## Detailed Benchmark Results (macOS Host: QEMU x86-64 TCG & Native Apple M2 Pro)
+## Forth Factorization & Binary Footprint
 
-### Phase 05: Linux `6.12` eBPF-Jev (`21,280 B` INT8 Recurrent Neural Network)
+Combining *Thinking Forth* factorization, `OP_ADD_LIT` peephole fusion, `+!`, `O(1)` 32-bit FNV-1a hashed dictionaries, zero-copy KV-cache writes, fused `SGEMM+SiLU`, build-time comment/whitespace minification ([`scripts/minify_forth.py`](scripts/minify_forth.py)), and `-s --gc-sections` stripping cut total packaged Forth code by **60.0%** and shrunk stripped x86-64 ELFs to **14.6–34.1 KiB**:
 
-Evaluated on the shared reference weight pack (`ebpf_jev_model.bin`, 21,280 B) and all 500 vectors from `parity_vectors.json`, comparing the unmodified reference `bpf/ebpf_jev_common.h` baseline (`jev_gram`, `jev_hidden`, `jev_head`) alongside Cygnet's pure LLVM IR + Forth implementation.
-
-#### 1. QEMU x86-64 Linux `6.12.117+deb13-amd64`
-
-| Implementation (`x86_64-linux-gnu`) | Parity (0-LSB) | Avg (µs) | p50 (µs) | p95 (µs) | p99 (µs) | Throughput | Rel. to C `-O2` | Rel. to C `-O3` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Reference C (`-O2`, default Makefile) | `500/500` | `12.08` | `12.0` | `15.0` | `18.0` | `82,779 /s` | `1.00x` | `0.69x` |
-| Reference C (`-O3 -march=x86-64-v3`) | `500/500` | `8.30` | `8.0` | `11.0` | `13.0` | `120,448 /s` | `1.46x` | `1.00x` |
-| **Cygnet: Pure LLVM IR (AVX2) + Forth** | **`500/500`** | **`5.49`** | **`5.0`** | **`7.0`** | **`8.0`** | **`181,992 /s`** | **`2.20x`** | **`1.51x`** |
-
-*(Shared anti-DCE checksum `sink=871690` across all implementations.)*
-
-#### 2. Native Host Apple M2 Pro `arm64` (5 interleaved trials × 100,000 inferences = 500,000 / impl)
-
-| Implementation (`arm64-apple-macos15.0`) | Parity (0-LSB) | Avg (ns) | p50 (ns) | p95 (ns) | p99 (ns) | Throughput | Rel. to C `-O2` | Rel. to C `-O3` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Reference C (`-O2`, default Makefile) | `500/500` | `445.75` | `375` | `791` | `917` | `2,243,427 /s` | `1.00x` | `0.99x` |
-| Reference C (`-O3 -mcpu=apple-m2`) | `500/500` | `441.12` | `375` | `750` | `916` | `2,266,944 /s` | `1.01x` | `1.00x` |
-| **Cygnet: Pure LLVM IR (NEON) + Forth** | **`500/500`** | **`116.52`** | **`125`** | **`167`** | **`209`** | **`8,582,463 /s`** | **`3.83x`** | **`3.79x`** |
-
-*(Shared anti-DCE checksum `sink=7437370` across all 500,000 timed inferences.)*
-
----
-
-### Phase 01: Qwen3 `Q8_0` Transformer (QEMU x86-64 Linux `6.12.117+deb13-amd64`)
-
-4-layer Qwen3 architecture (`D=128`, GQA `4Q/2KV`, `HD=32`, per-head QK-Norm, split-half NeoX RoPE `theta=1e6`, SwiGLU `FF=256`, tied LM head, `V=256`, 16-token autoregressive decode):
-
-| Implementation | Greedy Tokens | Logit Cosine | Throughput | Latency | Rel. to C `-O2` |
-|---|---:|---:|---:|---:|---:|
-| Reference C (`-O2`) | `16/16` | `1.0000000` | `100.63 tok/s` | `9.937 ms/tok` | `1.00x` |
-| Reference C (`-O3 -march=x86-64-v3`) | `16/16` | `1.0000000` | `157.29 tok/s` | `6.358 ms/tok` | `1.56x` |
-| **Cygnet: Pure LLVM IR (AVX2+FMA) + Forth** | **`16/16`** | **`0.9999999`** | **`207.28 tok/s`** | **`4.824 ms/tok`** | **`2.06x`** |
-
----
-
-### Phase 02: Bare-Metal x86-64 Forth OS (Native `qemu-system-x86_64 -kernel`)
-
-- **Binary:** `phases/02_baremetal_os/forth_os.elf` — **`16,664 B` (`16.3 KiB`)** stripped Multiboot 1 ELF32-wrapped 64-bit Long Mode kernel (compared to `25,404 B` in `02-baremetal-os`).
-- **Environment:** Zero Linux, zero libc, zero C — boots directly from SeaBIOS, configures 2 MiB identity-mapped paging (`0..1 GiB`) and SSE/AVX, initializes COM1 serial (`0x3F8`) + scrolling 80×25 16-color VGA text mode (`0xB8000`), and launches an interactive `cygnet>` Ring 0 Forth REPL supporting live Forth colon definitions, `/bench` (1,000× INT8 Forth steps), `/help`, and `/halt` ACPI shutdown (`outw 0x604, 0x2000`). *(Note: Phase 02 is a compact Ring 0 Forth VM + micro-INT8 OS rather than a 649 MiB Qwen3-0.6B weight loader.)*
-
----
-
-### Phase 03: From-Scratch Mini-GPT Trainer + 80×24 UTF-8 Braille TUI (QEMU x86-64 Linux `6.12`)
-
-- **Dataset:** TinyShakespeare (`1.1 MB`, 65 auto-discovered characters).
-- **Training:** 160 steps (batch 64, context embedding → 4-col-blocked AVX2+FMA SGEMM → SiLU → SGEMM → Cross-Entropy → full analytical backward pass → decoupled AdamW) in **`3.80 s`** (**`2,693.8 tok/s`** in single-threaded QEMU TCG).
-- **Convergence:** Loss drops **`4.1740 → 2.0828`**.
-- **Analytical Gradient Verification:** Central finite-difference check in FP64 achieves **`grad_cos = 0.9999999`** against our analytical backward pass.
-- **TUI:** Renders a live UTF-8 Braille (`U+28FF`) loss curve and greedy generated text sample directly from the Forth training script.
-
----
-
-### Phase 04: Ring `-1` Kernel Surgeon (QEMU x86-64 Linux `6.12`)
-
-Evaluated on the exact **122 held-out unseen test scenarios** from `reference/llm.asm/04-ring1-kernel-surgeon/dataset/scenarios_600.jsonl` (`32 pf_patchable`, `30 de_patchable`, `30 ud_patchable`, `15 pass_to_linux`, `15 halt_for_dump`) plus live x86-64 machine-code fault injection:
-
-| Metric | Reference (GRPO MiniCPM5-2B) | Cygnet (Pure LLVM IR + Forth) |
-|---|---:|---:|
-| Held-out Test Pass@1 (`n=122`) | `119/122` (`97.54%`) | **`122/122` (`100.00%`)** |
-| Dangerous Continues | `0` (`0.00%`) | **`0` (`0.00%`)** |
-| Valid Exact-Length Patches | `89/92` | **`92/92` (`100.00%`)** |
-| Decision Latency | Multi-second (2B LLM) | **`4.03 µs`** (`4,032.8 ns`) |
-| Live `#PF` / `#DE` / `#UD` Trap Recovery | `3/3` (nested AMD SVM) | **`3/3`** (live RWX RAM patching & resumed RIP in QEMU) |
-
----
-
-### Forth Factorization & Stripped Binary Footprint
-
-Applying *Thinking Forth* factorization, `LIT <k> +` → `OP_ADD_LIT <k>` peephole fusion, `+!`, an `O(1)` 32-bit FNV-1a hashed dictionary (removing the 16 KB `@dict_names` table), zero-copy KV-cache writes, fused `SGEMM+SiLU`, build-time comment/whitespace minification (`scripts/minify_forth.py`), and `-s --gc-sections` stripping cut total packaged Forth code by **59.3%** and shrunk compiled x86-64 ELFs down to **14.6–34.1 KiB**:
-
-| Phase | Stripped x86-64 ELF | Forth Source (Original → Factored → Minified) | Total Packaged Size |
+| Phase | Stripped x86-64 ELF | Forth Source (Original → Factored → Minified) | Total Packaged |
 |---|---:|---:|---:|
 | **Phase 01** (`qwen3`) | **`19,712 B`** | `4,324 B` → `2,291 B` → **`1,882 B`** (`-56.5%`) | **`21,594 B`** |
 | **Phase 02** (`forth_os`) | **`16,664 B`** | embedded Ring 0 Forth | **`16,664 B`** |
 | **Phase 03** (`train`) | **`34,888 B`** | `4,048 B` → `1,950 B` → **`1,683 B`** (`-58.4%`) | **`36,571 B`** |
 | **Phase 04** (`surgeon`) | **`16,136 B`** | `3,037 B` → `1,157 B` → **`902 B`** (`-70.3%`) | **`17,038 B`** |
 | **Phase 05** (`ebpf_jev`) | **`14,912 B`** | `3,572 B` → `1,839 B` → **`1,522 B`** (`-57.4%`) | **`16,434 B`** |
-| **Total Packaged `.fs`** | — | `14,981 B` → `7,237 B` → **`5,989 B`** (**`-60.0%`**) | — |
-
----
-
-## Repository Layout
-
-```text
-cygnet/
-├── Makefile                           # Builds & benchmarks native ARM64 + zero-Docker QEMU x86-64 (all 5 phases)
-├── phases/
-│   ├── 01_qwen3/                      # Phase 01: qwen3_vm.ll, qwen3.fs, gen_qwen3.py, ref_qwen3.c
-│   ├── 02_baremetal_os/               # Phase 02: boot.s, kernel.ll, linker.ld -> 12.2 KiB forth_os.elf
-│   ├── 03_minigpt_train/              # Phase 03: train_vm.ll, train.fs (SGEMM + AdamW + Braille TUI)
-│   ├── 04_ring1_surgeon/              # Phase 04: surgeon_vm.ll, surgeon.fs, pack_scenarios.py
-│   └── 05_ebpf_jev/                   # Phase 05: forth_vm.ll (NEON), forth_vm_x86_64.ll (AVX2), jev.fs
-├── qemu_x86/
-│   ├── fetch_and_build_vm.py          # Zero-Docker Debian trixie Linux 6.12 kernel + glibc 2.41 sysroot + initramfs builder
-│   └── guest_bench.sh                 # In-guest runner for Phases 01, 03, 04, 05
-├── bench/
-│   ├── ref_jev.c                      # Reference wrapper around unmodified reference bpf/ebpf_jev_common.h
-│   └── run_benchmark.py               # Interleaved multi-trial benchmark harness
-└── scripts/
-    └── pack_vectors.py                # Packs reference parity_vectors.json into 192-byte-aligned binary records
-```
+| **Total `.fs` Scripts** | — | `14,981 B` → `7,237 B` → **`5,989 B`** (**`-60.0%`**) | — |
 
 ---
 
 ## Quick Start (Zero Docker)
 
-### Prerequisites (macOS Homebrew)
-
 ```bash
+# Prerequisites on macOS (Homebrew)
 brew install llvm lld qemu xz zstd
-```
 
-### 1. Verify All 6 Pure LLVM IR Modules
-
-```bash
+# 1. Verify all 6 pure LLVM IR modules (opt -passes=verify)
 make verify-ir
-```
 
-### 2. Run Full 5-Phase QEMU x86-64 Suite (Bare-Metal + Linux `6.12.117+deb13-amd64`)
-
-Automatically downloads Debian trixie's official `linux-image-6.12.117+deb13-amd64`, `busybox-static`, and `libc6` `.deb` packages directly from `deb.debian.org` (no Docker), cross-compiles all 5 phases, boots the bare-metal Phase 02 Forth OS, and runs Phases 01, 03, 04, and 05 inside Linux 6.12:
-
-```bash
+# 2. Build all 5 phases + boot bare-metal Ring 0 OS & Linux 6.12 in QEMU x86-64
 make clean && make bench-all-qemu
-```
 
-### 3. Run Native Apple Silicon ARM64 Benchmark (Phase 05)
-
-```bash
+# 3. Run native Apple Silicon ARM64 interleaved benchmark (Phase 05)
 make bench
 ```
+
+<details>
+<summary><b>Repository Layout</b></summary>
+
+```text
+cygnet/
+├── Makefile                           # Native ARM64 + zero-Docker QEMU x86-64 builds (all 5 phases)
+├── assets/                            # 10 live AMD Ryzen 9 7950X QEMU/KVM VGA screenshots (2 per phase)
+├── phases/
+│   ├── 01_qwen3/                      # qwen3_vm.ll, qwen3.fs, gen_qwen3.py, ref_qwen3.c
+│   ├── 02_baremetal_os/               # boot.s, kernel.ll, linker.ld -> 16.3 KiB forth_os.elf
+│   ├── 03_minigpt_train/              # train_vm.ll (fused SGEMM+SiLU), train.fs
+│   ├── 04_ring1_surgeon/              # surgeon_vm.ll, surgeon.fs, pack_scenarios.py
+│   └── 05_ebpf_jev/                   # forth_vm.ll (NEON), forth_vm_x86_64.ll (AVX2), jev.fs
+├── qemu_x86/
+│   ├── fetch_and_build_vm.py          # Zero-Docker Debian trixie Linux 6.12 kernel + glibc 2.41 sysroot builder
+│   └── guest_bench.sh                 # In-guest runner for Phases 01, 03, 04, 05
+├── bench/
+│   ├── ref_jev.c                      # Reference wrapper around unmodified bpf/ebpf_jev_common.h
+│   └── run_benchmark.py               # Interleaved multi-trial benchmark harness
+└── scripts/
+    ├── minify_forth.py                # Build-time Forth comment & whitespace stripper
+    ├── pack_vectors.py                # Packs parity_vectors.json into 192-byte-aligned records
+    └── capture_qemu_screenshots.py    # Automated QEMU VGA screendump helper
+```
+
+</details>
