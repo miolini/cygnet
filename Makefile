@@ -58,9 +58,9 @@ phases-x86: $(VECS)
 	$(X86_LD) phases/01_qwen3/ref_qwen3_O3.o -lm -lc $(LIBDIR)/crtn.o -o phases/01_qwen3/ref_qwen3_O3
 	# Phase 02: Bare-Metal Multiboot 1 x86-64 Forth OS (zero Linux, zero libc)
 	$(CLANG) --target=x86_64-none-elf -c phases/02_baremetal_os/boot.s -o phases/02_baremetal_os/boot.o
-	$(OPT) -O3 phases/02_baremetal_os/kernel.ll -o phases/02_baremetal_os/kernel.bc
-	$(LLC) -mtriple=x86_64-unknown-none-elf -mcpu=x86-64 -O3 -filetype=obj phases/02_baremetal_os/kernel.bc -o phases/02_baremetal_os/kernel.o
-	ld.lld -T phases/02_baremetal_os/linker.ld -o phases/02_baremetal_os/forth_os64.elf phases/02_baremetal_os/boot.o phases/02_baremetal_os/kernel.o
+	$(OPT) -O2 phases/02_baremetal_os/kernel.ll -o phases/02_baremetal_os/kernel.bc
+	$(LLC) -mtriple=x86_64-unknown-none-elf -mcpu=x86-64 -O3 -function-sections -data-sections -filetype=obj phases/02_baremetal_os/kernel.bc -o phases/02_baremetal_os/kernel.o
+	ld.lld --gc-sections -T phases/02_baremetal_os/linker.ld -o phases/02_baremetal_os/forth_os64.elf phases/02_baremetal_os/boot.o phases/02_baremetal_os/kernel.o
 	$(OBJCOPY) -O elf32-i386 --strip-all phases/02_baremetal_os/forth_os64.elf phases/02_baremetal_os/forth_os.elf
 	# Phase 03: Mini-GPT Trainer + Braille TUI (Pure LLVM IR + Forth)
 	$(OPT) -O3 phases/03_minigpt_train/train_vm.ll -o phases/03_minigpt_train/train_vm.bc

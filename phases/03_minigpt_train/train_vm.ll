@@ -130,6 +130,7 @@ declare <16 x i32> @llvm.smin.v16i32(<16 x i32>, <16 x i32>)
 @wn_zgt       = private unnamed_addr constant [3 x i8] c"0>\00"
 @wn_fetch     = private unnamed_addr constant [2 x i8] c"@\00"
 @wn_store     = private unnamed_addr constant [2 x i8] c"!\00"
+@wn_pstore    = private unnamed_addr constant [3 x i8] c"+!\00"
 @wn_cfetch    = private unnamed_addr constant [3 x i8] c"C@\00"
 @wn_cstore    = private unnamed_addr constant [3 x i8] c"C!\00"
 @wn_i8fetch   = private unnamed_addr constant [4 x i8] c"I8@\00"
@@ -781,7 +782,7 @@ dn:
   ret void
 }
 
-; V-SGEMM-NT: C[M, N] = A[M, K] @ B[N, K]^T  (AVX2+FMA, K multiple of 8)
+; V-SGEMM-NT: 4-col-blocked AVX2+FMA C[M, N] = A[M, K] @ B[N, K]^T (K multiple of 8)
 define internal void @kern_sgemm_nt(ptr noalias readonly %A, ptr noalias readonly %B, ptr noalias writeonly %C, i64 %M, i64 %N, i64 %K) {
 entry:
   br label %mloop
@@ -791,30 +792,88 @@ mloop:
   %co = mul i64 %m, %N
   br label %nloop
 nloop:
-  %n = phi i64 [ 0, %mloop ], [ %nn, %nend ]
-  %bo = mul i64 %n, %K
-  br label %kloop
-kloop:
-  %k = phi i64 [ 0, %nloop ], [ %kn, %kloop ]
-  %acc = phi <8 x float> [ zeroinitializer, %nloop ], [ %accn, %kloop ]
+  %n = phi i64 [ 0, %mloop ], [ %nn, %nnext ]
+  %n_done = icmp sge i64 %n, %N
+  br i1 %n_done, label %mend, label %chk4
+chk4:
+  %n4 = add nuw nsw i64 %n, 4
+  %has4 = icmp sle i64 %n4, %N
+  br i1 %has4, label %k4_pre, label %k1_pre
+k4_pre:
+  %bo0 = mul i64 %n, %K
+  %bo1 = add i64 %bo0, %K
+  %bo2 = add i64 %bo1, %K
+  %bo3 = add i64 %bo2, %K
+  br label %k4loop
+k4loop:
+  %k = phi i64 [ 0, %k4_pre ], [ %kn, %k4loop ]
+  %c0 = phi <8 x float> [ zeroinitializer, %k4_pre ], [ %c0n, %k4loop ]
+  %c1 = phi <8 x float> [ zeroinitializer, %k4_pre ], [ %c1n, %k4loop ]
+  %c2 = phi <8 x float> [ zeroinitializer, %k4_pre ], [ %c2n, %k4loop ]
+  %c3 = phi <8 x float> [ zeroinitializer, %k4_pre ], [ %c3n, %k4loop ]
   %ak = add i64 %ao, %k
-  %bk = add i64 %bo, %k
   %ap = getelementptr inbounds float, ptr %A, i64 %ak
-  %bp = getelementptr inbounds float, ptr %B, i64 %bk
   %av = load <8 x float>, ptr %ap, align 4
-  %bv = load <8 x float>, ptr %bp, align 4
-  %accn = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %av, <8 x float> %bv, <8 x float> %acc)
+  %bk0 = add i64 %bo0, %k
+  %bk1 = add i64 %bo1, %k
+  %bk2 = add i64 %bo2, %k
+  %bk3 = add i64 %bo3, %k
+  %bp0 = getelementptr inbounds float, ptr %B, i64 %bk0
+  %bp1 = getelementptr inbounds float, ptr %B, i64 %bk1
+  %bp2 = getelementptr inbounds float, ptr %B, i64 %bk2
+  %bp3 = getelementptr inbounds float, ptr %B, i64 %bk3
+  %bv0 = load <8 x float>, ptr %bp0, align 4
+  %bv1 = load <8 x float>, ptr %bp1, align 4
+  %bv2 = load <8 x float>, ptr %bp2, align 4
+  %bv3 = load <8 x float>, ptr %bp3, align 4
+  %c0n = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %av, <8 x float> %bv0, <8 x float> %c0)
+  %c1n = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %av, <8 x float> %bv1, <8 x float> %c1)
+  %c2n = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %av, <8 x float> %bv2, <8 x float> %c2)
+  %c3n = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %av, <8 x float> %bv3, <8 x float> %c3)
   %kn = add nuw nsw i64 %k, 8
   %kd = icmp eq i64 %kn, %K
-  br i1 %kd, label %nend, label %kloop
-nend:
-  %sum = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %accn)
-  %cn_idx = add i64 %co, %n
-  %cp = getelementptr inbounds float, ptr %C, i64 %cn_idx
-  store float %sum, ptr %cp, align 4
-  %nn = add nuw nsw i64 %n, 1
-  %nd = icmp eq i64 %nn, %N
-  br i1 %nd, label %mend, label %nloop
+  br i1 %kd, label %k4store, label %k4loop
+k4store:
+  %s0 = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %c0n)
+  %s1 = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %c1n)
+  %s2 = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %c2n)
+  %s3 = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %c3n)
+  %ci0 = add i64 %co, %n
+  %cp0 = getelementptr inbounds float, ptr %C, i64 %ci0
+  %cp1 = getelementptr inbounds float, ptr %cp0, i64 1
+  %cp2 = getelementptr inbounds float, ptr %cp0, i64 2
+  %cp3 = getelementptr inbounds float, ptr %cp0, i64 3
+  store float %s0, ptr %cp0, align 4
+  store float %s1, ptr %cp1, align 4
+  store float %s2, ptr %cp2, align 4
+  store float %s3, ptr %cp3, align 4
+  br label %nnext
+k1_pre:
+  %bo_s = mul i64 %n, %K
+  br label %k1loop
+k1loop:
+  %ks = phi i64 [ 0, %k1_pre ], [ %ksn, %k1loop ]
+  %cs = phi <8 x float> [ zeroinitializer, %k1_pre ], [ %csn, %k1loop ]
+  %aks = add i64 %ao, %ks
+  %bks = add i64 %bo_s, %ks
+  %aps = getelementptr inbounds float, ptr %A, i64 %aks
+  %bps = getelementptr inbounds float, ptr %B, i64 %bks
+  %avs = load <8 x float>, ptr %aps, align 4
+  %bvs = load <8 x float>, ptr %bps, align 4
+  %csn = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %avs, <8 x float> %bvs, <8 x float> %cs)
+  %ksn = add nuw nsw i64 %ks, 8
+  %ksd = icmp eq i64 %ksn, %K
+  br i1 %ksd, label %k1store, label %k1loop
+k1store:
+  %ss = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %csn)
+  %cis = add i64 %co, %n
+  %cps = getelementptr inbounds float, ptr %C, i64 %cis
+  store float %ss, ptr %cps, align 4
+  %n1 = add nuw nsw i64 %n, 1
+  br label %nnext
+nnext:
+  %nn = phi i64 [ %n4, %k4store ], [ %n1, %k1store ]
+  br label %nloop
 mend:
   %mn = add nuw nsw i64 %m, 1
   %md = icmp eq i64 %mn, %M
@@ -1617,6 +1676,7 @@ op_switch:
     i64 5,  label %op_loop
     i64 6,  label %op_i
     i64 7,  label %op_j
+    i64 8,  label %op_addlit
     i64 10, label %op_dup
     i64 11, label %op_drop
     i64 12, label %op_swap
@@ -1665,6 +1725,7 @@ op_switch:
     i64 55, label %op_emit
     i64 56, label %op_cr
     i64 57, label %op_nowns
+    i64 58, label %op_pstore
     i64 60, label %op_modelptr
     i64 61, label %op_vecsptr
     i64 62, label %op_veccount
@@ -1690,6 +1751,31 @@ op_switch:
     i64 101, label %op_gchk
     i64 102, label %op_reptr
   ]
+
+op_addlit:
+  %alp = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %ip1
+  %alv = load i64, ptr %alp, align 8
+  %al_sp1 = sub nsw i64 %sp, 1
+  %al_dp = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %al_sp1
+  %al_top = load i64, ptr %al_dp, align 8
+  %al_sum = add i64 %al_top, %alv
+  store i64 %al_sum, ptr %al_dp, align 8
+  %ip_al = add nuw nsw i64 %ip1, 1
+  br label %next_step
+
+op_pstore:
+  ; ( n addr -- ) *addr += n
+  %ps1 = sub nsw i64 %sp, 1
+  %ps2 = sub nsw i64 %sp, 2
+  %pps1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ps1
+  %pps2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ps2
+  %ps_addr = load i64, ptr %pps1, align 8
+  %ps_n    = load i64, ptr %pps2, align 8
+  %p_ps = inttoptr i64 %ps_addr to ptr
+  %ps_old = load i64, ptr %p_ps, align 1
+  %ps_new = add i64 %ps_old, %ps_n
+  store i64 %ps_new, ptr %p_ps, align 1
+  br label %next_step
 
 op_exit:
   %rsp_z = icmp eq i64 %rsp, 0
@@ -2790,7 +2876,7 @@ op_reptr:
 next_step:
   %ip.next = phi i64 [ %target_ip, %op_call ], [ %ip_ex, %op_exit_pop ], [ %ip_lit, %op_lit ],
                      [ %ip_br, %op_branch ], [ %ip_0b, %op_0branch ], [ %ip1, %op_do ],
-                     [ %ip_lp, %op_loop ], [ %ip1, %op_i ], [ %ip1, %op_j ],
+                     [ %ip_lp, %op_loop ], [ %ip1, %op_i ], [ %ip1, %op_j ], [ %ip_al, %op_addlit ],
                      [ %ip1, %op_dup ], [ %ip1, %op_drop ], [ %ip1, %op_swap ],
                      [ %ip1, %op_over ], [ %ip1, %op_rot ], [ %ip1, %op_nip ],
                      [ %ip1, %op_2dup ], [ %ip1, %op_2drop ], [ %ip1, %op_tor ],
@@ -2806,7 +2892,7 @@ next_step:
                      [ %ip1, %op_cfetch ], [ %ip1, %op_cstore ], [ %ip1, %op_i8fetch ],
                      [ %ip1, %op_i32fetch ], [ %ip1, %op_i32store ], [ %ip1, %op_cmove_done ],
                      [ %ip1, %op_zero ], [ %ip1, %op_memcmp ], [ %ip1, %op_dot ],
-                     [ %ip1, %op_emit ], [ %ip1, %op_cr ], [ %ip1, %op_nowns ],
+                     [ %ip1, %op_emit ], [ %ip1, %op_cr ], [ %ip1, %op_nowns ], [ %ip1, %op_pstore ],
                      [ %ip1, %op_modelptr ], [ %ip1, %op_vecsptr ], [ %ip1, %op_veccount ],
                      [ %ip1, %op_iters ], [ %ip1, %op_scratch ], [ %ip1, %op_samples ],
                      [ %ip1, %op_vgram ], [ %ip1, %op_vlayer1 ], [ %ip1, %op_vlayer2 ],
@@ -2814,7 +2900,7 @@ next_step:
 
   %sp.next = phi i64 [ %sp, %op_call ], [ %sp, %op_exit_pop ], [ %sp_lit, %op_lit ],
                      [ %sp, %op_branch ], [ %sp_0b, %op_0branch ], [ %sp_do2, %op_do ],
-                     [ %sp, %op_loop ], [ %sp_i, %op_i ], [ %sp_j, %op_j ],
+                     [ %sp, %op_loop ], [ %sp_i, %op_i ], [ %sp_j, %op_j ], [ %sp, %op_addlit ],
                      [ %sp_dup, %op_dup ], [ %sp_drop, %op_drop ], [ %sp, %op_swap ],
                      [ %sp_over, %op_over ], [ %sp, %op_rot ], [ %np1, %op_nip ],
                      [ %sp_2dup, %op_2dup ], [ %sp_2drop, %op_2drop ], [ %sp_tor, %op_tor ],
@@ -2830,7 +2916,7 @@ next_step:
                      [ %sp, %op_cfetch ], [ %cs2, %op_cstore ], [ %sp, %op_i8fetch ],
                      [ %sp, %op_i32fetch ], [ %w322, %op_i32store ], [ %cm3, %op_cmove_done ],
                      [ %zr2, %op_zero ], [ %mc2, %op_memcmp ], [ %dt1, %op_dot ],
-                     [ %em1, %op_emit ], [ %sp, %op_cr ], [ %sp_ns, %op_nowns ],
+                     [ %em1, %op_emit ], [ %sp, %op_cr ], [ %sp_ns, %op_nowns ], [ %ps2, %op_pstore ],
                      [ %sp_mp, %op_modelptr ], [ %sp_vp, %op_vecsptr ], [ %sp_vc, %op_veccount ],
                      [ %sp_it, %op_iters ], [ %sp_sc, %op_scratch ], [ %sp_sm, %op_samples ],
                      [ %vg4, %op_vgram ], [ %l15, %op_vlayer1 ], [ %l26, %op_vlayer2 ],
@@ -2838,7 +2924,7 @@ next_step:
 
   %rsp.next = phi i64 [ %rsp_call, %op_call ], [ %rsp_ex, %op_exit_pop ], [ %rsp, %op_lit ],
                       [ %rsp, %op_branch ], [ %rsp, %op_0branch ], [ %rsp, %op_do ],
-                      [ %rsp, %op_loop ], [ %rsp, %op_i ], [ %rsp, %op_j ],
+                      [ %rsp, %op_loop ], [ %rsp, %op_i ], [ %rsp, %op_j ], [ %rsp, %op_addlit ],
                       [ %rsp, %op_dup ], [ %rsp, %op_drop ], [ %rsp, %op_swap ],
                       [ %rsp, %op_over ], [ %rsp, %op_rot ], [ %rsp, %op_nip ],
                       [ %rsp, %op_2dup ], [ %rsp, %op_2drop ], [ %rsp_tor, %op_tor ],
@@ -2854,7 +2940,7 @@ next_step:
                       [ %rsp, %op_cfetch ], [ %rsp, %op_cstore ], [ %rsp, %op_i8fetch ],
                       [ %rsp, %op_i32fetch ], [ %rsp, %op_i32store ], [ %rsp, %op_cmove_done ],
                       [ %rsp, %op_zero ], [ %rsp, %op_memcmp ], [ %rsp, %op_dot ],
-                      [ %rsp, %op_emit ], [ %rsp, %op_cr ], [ %rsp, %op_nowns ],
+                      [ %rsp, %op_emit ], [ %rsp, %op_cr ], [ %rsp, %op_nowns ], [ %rsp, %op_pstore ],
                       [ %rsp, %op_modelptr ], [ %rsp, %op_vecsptr ], [ %rsp, %op_veccount ],
                       [ %rsp, %op_iters ], [ %rsp, %op_scratch ], [ %rsp, %op_samples ],
                       [ %rsp, %op_vgram ], [ %rsp, %op_vlayer1 ], [ %rsp, %op_vlayer2 ],
@@ -2862,7 +2948,7 @@ next_step:
 
   %lsp.next = phi i64 [ %lsp, %op_call ], [ %lsp, %op_exit_pop ], [ %lsp, %op_lit ],
                       [ %lsp, %op_branch ], [ %lsp, %op_0branch ], [ %lsp_do, %op_do ],
-                      [ %lsp_lp, %op_loop ], [ %lsp, %op_i ], [ %lsp, %op_j ],
+                      [ %lsp_lp, %op_loop ], [ %lsp, %op_i ], [ %lsp, %op_j ], [ %lsp, %op_addlit ],
                       [ %lsp, %op_dup ], [ %lsp, %op_drop ], [ %lsp, %op_swap ],
                       [ %lsp, %op_over ], [ %lsp, %op_rot ], [ %lsp, %op_nip ],
                       [ %lsp, %op_2dup ], [ %lsp, %op_2drop ], [ %lsp, %op_tor ],
@@ -2878,7 +2964,7 @@ next_step:
                       [ %lsp, %op_cfetch ], [ %lsp, %op_cstore ], [ %lsp, %op_i8fetch ],
                       [ %lsp, %op_i32fetch ], [ %lsp, %op_i32store ], [ %lsp, %op_cmove_done ],
                       [ %lsp, %op_zero ], [ %lsp, %op_memcmp ], [ %lsp, %op_dot ],
-                      [ %lsp, %op_emit ], [ %lsp, %op_cr ], [ %lsp, %op_nowns ],
+                      [ %lsp, %op_emit ], [ %lsp, %op_cr ], [ %lsp, %op_nowns ], [ %lsp, %op_pstore ],
                       [ %lsp, %op_modelptr ], [ %lsp, %op_vecsptr ], [ %lsp, %op_veccount ],
                       [ %lsp, %op_iters ], [ %lsp, %op_scratch ], [ %lsp, %op_samples ],
                       [ %lsp, %op_vgram ], [ %lsp, %op_vlayer1 ], [ %lsp, %op_vlayer2 ],
@@ -3060,6 +3146,7 @@ define internal void @init_dict() {
   call void @dict_add(ptr @wn_zgt,      i64 43)
   call void @dict_add(ptr @wn_fetch,    i64 44)
   call void @dict_add(ptr @wn_store,    i64 45)
+  call void @dict_add(ptr @wn_pstore,   i64 58)
   call void @dict_add(ptr @wn_cfetch,   i64 46)
   call void @dict_add(ptr @wn_cstore,   i64 47)
   call void @dict_add(ptr @wn_i8fetch,  i64 48)
@@ -3274,6 +3361,26 @@ normal_word:
   br i1 %is_comp, label %compile_word, label %exec_word
 
 compile_word:
+  %is_plus_op = icmp eq i64 %op, 21
+  br i1 %is_plus_op, label %chk_fuse_add, label %emit_normal_op
+
+chk_fuse_add:
+  %h_fa = load i64, ptr @here, align 8
+  %ge2 = icmp sge i64 %h_fa, 2
+  br i1 %ge2, label %chk_prev_lit, label %emit_normal_op
+
+chk_prev_lit:
+  %hm2 = sub nsw i64 %h_fa, 2
+  %p_hm2 = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %hm2
+  %prev_op = load i64, ptr %p_hm2, align 8
+  %was_lit = icmp eq i64 %prev_op, 1
+  br i1 %was_lit, label %do_fuse_add, label %emit_normal_op
+
+do_fuse_add:
+  store i64 8, ptr %p_hm2, align 8 ; OP_ADD_LIT
+  br label %loop
+
+emit_normal_op:
   call void @emit_cell(i64 %op)
   br label %loop
 

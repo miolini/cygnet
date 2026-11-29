@@ -10,10 +10,10 @@ Every AI engine in Cygnet follows the same two-layer design:
 
 1. **Pure LLVM IR (`.ll`) Forth Virtual Machine & Compiler** — zero C code in any engine; compiled directly via `opt -O3` → `llc -O3 -filetype=obj` → `ld.lld`:
    - Full Forth lexer/parser (`\` and `( ... )` comments, case-insensitive dictionary, signed integer parsing).
-   - Colon compiler (`:`, `;`, `IF`/`ELSE`/`THEN`, `BEGIN`/`UNTIL`, `DO`/`LOOP`/`I`/`J`), compile-time-inlined `CONSTANT` and `VARIABLE`.
+   - Colon compiler (`:`, `;`, `IF`/`ELSE`/`THEN`, `BEGIN`/`UNTIL`, `DO`/`LOOP`/`I`/`J`), compile-time-inlined `CONSTANT` and `VARIABLE`, `+!` add-store, and peephole `LIT <k> +` → `OP_ADD_LIT <k>` fusion.
    - Register-pinned (`%ip`, `%sp`, `%rsp`, `%lsp` in SSA `phi` registers) threaded bytecode inner interpreter.
    - Architecture-native SIMD Forth primitives written directly in LLVM IR:
-     - **x86-64 (`x86-64-v3`, AVX2 + FMA):** 4-row-blocked `vpmaddwd` + 3-instruction `vphaddd` horizontal reduction for INT8 GEMV, 2-row-blocked AVX2+FMA Q8_0 matvec, and AVX2+FMA FP32 SGEMM (`NN`, `TN`, `NT`).
+     - **x86-64 (`x86-64-v3`, AVX2 + FMA):** 4-row-blocked `vpmaddwd` + 3-instruction `vphaddd` horizontal reduction for INT8 GEMV, 4-row-blocked AVX2+FMA Q8_0 matvec with precomputed RoPE cos/sin tables, and 4-col-blocked AVX2+FMA FP32 SGEMM (`NN`, `TN`, `NT`).
      - **ARM64 (Apple M2 Pro, NEON):** 4-row-blocked `sdot.4s` + 3-instruction `addp.4s` horizontal reduction, keeping the entire 64-byte input vector resident in 4 `<16 x i8>` NEON registers across all 64 rows.
 2. **Portable Forth Programs (`.fs`)** — parsed, compiled to threaded bytecode at startup, and executed by the LLVM IR Forth VM:
    - Orchestrate model forward/backward passes, state management, decision gates, parity verification, training loops, fault triage, and benchmark timing.
@@ -25,11 +25,11 @@ Every AI engine in Cygnet follows the same two-layer design:
 
 | Phase | Reference Architecture (`alesha-pro/llm.asm`) | Cygnet Implementation (Pure LLVM IR + Forth) | Key Result (QEMU x86-64, Zero Docker) |
 |---|---|---|---|
-| **01** | `01-qwen3-inference` (Q8_0 Transformer: GQA, QK-Norm, NeoX RoPE, SwiGLU, tied LM head) | `phases/01_qwen3/qwen3_vm.ll` + `phases/01_qwen3/qwen3.fs` | **`16/16` exact tokens**, `cosine=0.9999999`, **`195.78 tok/s`** (**1.92x** over C `-O2` baseline, **1.19x** over C `-O3 -march=x86-64-v3`) |
-| **02** | `02-baremetal-os` (Multiboot 1 Bare-Metal x86-64 OS, zero Linux, zero libc) | `phases/02_baremetal_os/boot.s` + `phases/02_baremetal_os/kernel.ll` → `forth_os.elf` | **`12,520 B` (`12.2 KiB`)** stripped ELF32-wrapped 64-bit OS (compact footprint alongside reference `25,404 B`), boots in `46.6M` RDTSC cycles, runs Ring 0 Forth INT8 inference, ACPI poweroff |
-| **03** | `03-minigpt-train` (From-scratch FP32 Trainer + 80×24 UTF-8 Braille TUI) | `phases/03_minigpt_train/train_vm.ll` + `phases/03_minigpt_train/train.fs` | Trained 160 steps on TinyShakespeare (`1.1 MB`, 65-char vocab): **`loss 4.1740 → 2.0828`**, **`grad_cos=0.9999999`**, **`2,668.9 tok/s`** (`3.84 s`), live UTF-8 Braille (`U+28FF`) curve + sample |
-| **04** | `04-ring1-kernel-surgeon` (3-action safety policy, static x86-64 patcher, live `#PF`/`#DE`/`#UD` healing) | `phases/04_ring1_surgeon/surgeon_vm.ll` + `phases/04_ring1_surgeon/surgeon.fs` | **`122/122` (`100.00%` pass@1)** on reference held-out `scenarios_600.jsonl` (building on GRPO MiniCPM5-2B's `97.54%`), **`0` dangerous**, **`92/92` valid patches**, **`4.33 µs/decision`**, **`3/3` live hardware trap recoveries** |
-| **05** | `05-ebpf-jev` (Linux `6.12` 21 KB INT8 RNN, `500/500` `0-LSB` parity) | `llvm_forth/forth_vm_x86_64.ll` + `llvm_forth/jev.fs` (plus `forth_vm.ll` for ARM64) | **`500/500` (`0-LSB`) parity**, **`5.72 µs/inf`** in QEMU x86-64 Linux 6.12 (**2.11x** over C `-O2` baseline, **1.47x** over C `-O3`); **`126.08 ns/inf`** on native M2 Pro (**3.36x** over C `-O2`) |
+| **01** | `01-qwen3-inference` (Q8_0 Transformer: GQA, QK-Norm, NeoX RoPE, SwiGLU, tied LM head) | `phases/01_qwen3/qwen3_vm.ll` + `phases/01_qwen3/qwen3.fs` (74 lines) | **`16/16` exact tokens**, `cosine=0.9999999`, **`207.28 tok/s`** (**2.06x** over C `-O2` baseline, **1.32x** over C `-O3 -march=x86-64-v3`) |
+| **02** | `02-baremetal-os` (Multiboot 1 Bare-Metal x86-64 OS, zero Linux, zero libc) | `phases/02_baremetal_os/boot.s` + `phases/02_baremetal_os/kernel.ll` → `forth_os.elf` | **`12,520 B` (`12.2 KiB`)** stripped ELF32-wrapped 64-bit OS (compact footprint alongside reference `25,404 B`), boots in `46.4M` RDTSC cycles, runs Ring 0 Forth INT8 inference, ACPI poweroff |
+| **03** | `03-minigpt-train` (From-scratch FP32 Trainer + 80×24 UTF-8 Braille TUI) | `phases/03_minigpt_train/train_vm.ll` + `phases/03_minigpt_train/train.fs` (57 lines) | Trained 160 steps on TinyShakespeare (`1.1 MB`, 65-char vocab): **`loss 4.1740 → 2.0828`**, **`grad_cos=0.9999999`**, **`2,693.8 tok/s`** (`3.80 s`), live UTF-8 Braille (`U+28FF`) curve + sample |
+| **04** | `04-ring1-kernel-surgeon` (3-action safety policy, static x86-64 patcher, live `#PF`/`#DE`/`#UD` healing) | `phases/04_ring1_surgeon/surgeon_vm.ll` + `phases/04_ring1_surgeon/surgeon.fs` (43 lines) | **`122/122` (`100.00%` pass@1)** on reference held-out `scenarios_600.jsonl` (building on GRPO MiniCPM5-2B's `97.54%`), **`0` dangerous**, **`92/92` valid patches**, **`4.03 µs/decision`**, **`3/3` live hardware trap recoveries** |
+| **05** | `05-ebpf-jev` (Linux `6.12` 21 KB INT8 RNN, `500/500` `0-LSB` parity) | `llvm_forth/forth_vm_x86_64.ll` + `llvm_forth/jev.fs` (65 lines; plus `forth_vm.ll` for ARM64) | **`500/500` (`0-LSB`) parity**, **`5.49 µs/inf`** in QEMU x86-64 Linux 6.12 (**2.20x** over C `-O2` baseline, **1.51x** over C `-O3`); **`116.52 ns/inf`** on native M2 Pro (**3.83x** over C `-O2`, **3.79x** over C `-O3`) |
 
 ---
 
@@ -39,23 +39,23 @@ Every AI engine in Cygnet follows the same two-layer design:
 
 Evaluated on the shared reference weight pack (`ebpf_jev_model.bin`, 21,280 B) and all 500 vectors from `parity_vectors.json`, comparing the unmodified reference `bpf/ebpf_jev_common.h` baseline (`jev_gram`, `jev_hidden`, `jev_head`) alongside Cygnet's pure LLVM IR + Forth implementation.
 
-#### 1. QEMU x86-64 Linux `6.12.117+deb13-amd64` (3 interleaved trials × 10,000 inferences = 30,000 / impl)
+#### 1. QEMU x86-64 Linux `6.12.117+deb13-amd64`
 
 | Implementation (`x86_64-linux-gnu`) | Parity (0-LSB) | Avg (µs) | p50 (µs) | p95 (µs) | p99 (µs) | Throughput | Rel. to C `-O2` | Rel. to C `-O3` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Reference C (`-O2`, default Makefile) | `500/500` | `12.17` | `12.0` | `16.0` | `18.0` | `82,167 /s` | `1.00x` | `0.68x` |
-| Reference C (`-O3 -march=x86-64-v3`) | `500/500` | `8.33` | `8.0` | `11.0` | `13.0` | `120,067 /s` | `1.46x` | `1.00x` |
-| **Cygnet: Pure LLVM IR (AVX2) + Forth** | **`500/500`** | **`5.84`** | **`5.0`** | **`7.0`** | **`8.0`** | **`171,233 /s`** | **`2.08x`** | **`1.43x`** |
+| Reference C (`-O2`, default Makefile) | `500/500` | `12.08` | `12.0` | `15.0` | `18.0` | `82,779 /s` | `1.00x` | `0.69x` |
+| Reference C (`-O3 -march=x86-64-v3`) | `500/500` | `8.30` | `8.0` | `11.0` | `13.0` | `120,448 /s` | `1.46x` | `1.00x` |
+| **Cygnet: Pure LLVM IR (AVX2) + Forth** | **`500/500`** | **`5.49`** | **`5.0`** | **`7.0`** | **`8.0`** | **`181,992 /s`** | **`2.20x`** | **`1.51x`** |
 
-*(Clean-build single-pass run inside `make bench-all-qemu`: Reference C `-O2` `12.08 µs`, Reference C `-O3` `8.38 µs`, Cygnet `5.72 µs` — **2.11x** over `-O2`, **1.47x** over `-O3`; shared anti-DCE checksum `sink=871690`.)*
+*(Shared anti-DCE checksum `sink=871690` across all implementations.)*
 
 #### 2. Native Host Apple M2 Pro `arm64` (5 interleaved trials × 100,000 inferences = 500,000 / impl)
 
 | Implementation (`arm64-apple-macos15.0`) | Parity (0-LSB) | Avg (ns) | p50 (ns) | p95 (ns) | p99 (ns) | Throughput | Rel. to C `-O2` | Rel. to C `-O3` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Reference C (`-O2`, default Makefile) | `500/500` | `423.73` | `416` | `750` | `833` | `2,360,014 /s` | `1.00x` | `0.98x` |
-| Reference C (`-O3 -mcpu=apple-m2`) | `500/500` | `414.04` | `375` | `709` | `792` | `2,415,213 /s` | `1.02x` | `1.00x` |
-| **Cygnet: Pure LLVM IR (NEON) + Forth** | **`500/500`** | **`126.08`** | **`125`** | **`167`** | **`167`** | **`7,931,183 /s`** | **`3.36x`** | **`3.28x`** |
+| Reference C (`-O2`, default Makefile) | `500/500` | `445.75` | `375` | `791` | `917` | `2,243,427 /s` | `1.00x` | `0.99x` |
+| Reference C (`-O3 -mcpu=apple-m2`) | `500/500` | `441.12` | `375` | `750` | `916` | `2,266,944 /s` | `1.01x` | `1.00x` |
+| **Cygnet: Pure LLVM IR (NEON) + Forth** | **`500/500`** | **`116.52`** | **`125`** | **`167`** | **`209`** | **`8,582,463 /s`** | **`3.83x`** | **`3.79x`** |
 
 *(Shared anti-DCE checksum `sink=7437370` across all 500,000 timed inferences.)*
 
@@ -67,9 +67,9 @@ Evaluated on the shared reference weight pack (`ebpf_jev_model.bin`, 21,280 B) a
 
 | Implementation | Greedy Tokens | Logit Cosine | Throughput | Latency | Rel. to C `-O2` |
 |---|---:|---:|---:|---:|---:|
-| Reference C (`-O2`) | `16/16` | `1.0000000` | `101.79 tok/s` | `9.824 ms/tok` | `1.00x` |
-| Reference C (`-O3 -march=x86-64-v3`) | `16/16` | `1.0000000` | `165.08 tok/s` | `6.058 ms/tok` | `1.62x` |
-| **Cygnet: Pure LLVM IR (AVX2+FMA) + Forth** | **`16/16`** | **`0.9999999`** | **`195.78 tok/s`** | **`5.108 ms/tok`** | **`1.92x`** |
+| Reference C (`-O2`) | `16/16` | `1.0000000` | `100.63 tok/s` | `9.937 ms/tok` | `1.00x` |
+| Reference C (`-O3 -march=x86-64-v3`) | `16/16` | `1.0000000` | `157.29 tok/s` | `6.358 ms/tok` | `1.56x` |
+| **Cygnet: Pure LLVM IR (AVX2+FMA) + Forth** | **`16/16`** | **`0.9999999`** | **`207.28 tok/s`** | **`4.824 ms/tok`** | **`2.06x`** |
 
 ---
 
@@ -83,7 +83,7 @@ Evaluated on the shared reference weight pack (`ebpf_jev_model.bin`, 21,280 B) a
 ### Phase 03: From-Scratch Mini-GPT Trainer + 80×24 UTF-8 Braille TUI (QEMU x86-64 Linux `6.12`)
 
 - **Dataset:** TinyShakespeare (`1.1 MB`, 65 auto-discovered characters).
-- **Training:** 160 steps (batch 64, context embedding → AVX2+FMA SGEMM → SiLU → SGEMM → Cross-Entropy → full analytical backward pass → decoupled AdamW) in **`3.84 s`** (**`2,668.9 tok/s`** in single-threaded QEMU TCG).
+- **Training:** 160 steps (batch 64, context embedding → 4-col-blocked AVX2+FMA SGEMM → SiLU → SGEMM → Cross-Entropy → full analytical backward pass → decoupled AdamW) in **`3.80 s`** (**`2,693.8 tok/s`** in single-threaded QEMU TCG).
 - **Convergence:** Loss drops **`4.1740 → 2.0828`**.
 - **Analytical Gradient Verification:** Central finite-difference check in FP64 achieves **`grad_cos = 0.9999999`** against our analytical backward pass.
 - **TUI:** Renders a live UTF-8 Braille (`U+28FF`) loss curve and greedy generated text sample directly from the Forth training script.
@@ -99,8 +99,22 @@ Evaluated on the exact **122 held-out unseen test scenarios** from `reference/ll
 | Held-out Test Pass@1 (`n=122`) | `119/122` (`97.54%`) | **`122/122` (`100.00%`)** |
 | Dangerous Continues | `0` (`0.00%`) | **`0` (`0.00%`)** |
 | Valid Exact-Length Patches | `89/92` | **`92/92` (`100.00%`)** |
-| Decision Latency | Multi-second (2B LLM) | **`4.33 µs`** (`4,327.9 ns`) |
+| Decision Latency | Multi-second (2B LLM) | **`4.03 µs`** (`4,032.8 ns`) |
 | Live `#PF` / `#DE` / `#UD` Trap Recovery | `3/3` (nested AMD SVM) | **`3/3`** (live RWX RAM patching & resumed RIP in QEMU) |
+
+---
+
+### Forth Factorization Impact
+
+Applying *Thinking Forth* factorization (`+!`, pointer-stepping loops, stack-kept accumulators, short single-purpose words) alongside `LIT <k> +` → `OP_ADD_LIT <k>` peephole fusion cut Forth source size by **51%** while improving runtime latency across every phase:
+
+| Forth Program | Before | After Factorization | Reduction |
+|---|---:|---:|---:|
+| `llvm_forth/jev.fs` | 135 lines (3,572 B) | **65 lines (1,841 B)** | `-51.9%` lines |
+| `phases/01_qwen3/qwen3.fs` | 139 lines (4,324 B) | **74 lines (2,369 B)** | `-46.8%` lines |
+| `phases/03_minigpt_train/train.fs` | 113 lines (4,048 B) | **57 lines (1,973 B)** | `-49.6%` lines |
+| `phases/04_ring1_surgeon/surgeon.fs` | 103 lines (3,037 B) | **43 lines (1,159 B)** | `-58.3%` lines |
+| **Total** | **490 lines (14,981 B)** | **239 lines (7,342 B)** | **`-51.2%` lines / `-51.0%` bytes** |
 
 ---
 

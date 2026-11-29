@@ -129,6 +129,7 @@ declare <16 x i32> @llvm.smin.v16i32(<16 x i32>, <16 x i32>)
 @wn_zgt       = private unnamed_addr constant [3 x i8] c"0>\00"
 @wn_fetch     = private unnamed_addr constant [2 x i8] c"@\00"
 @wn_store     = private unnamed_addr constant [2 x i8] c"!\00"
+@wn_pstore    = private unnamed_addr constant [3 x i8] c"+!\00"
 @wn_cfetch    = private unnamed_addr constant [3 x i8] c"C@\00"
 @wn_cstore    = private unnamed_addr constant [3 x i8] c"C!\00"
 @wn_i8fetch   = private unnamed_addr constant [4 x i8] c"I8@\00"
@@ -155,6 +156,9 @@ declare <16 x i32> @llvm.smin.v16i32(<16 x i32>, <16 x i32>)
 @wn_vlayer2   = private unnamed_addr constant [11 x i8] c"V-LAYER2-4\00"
 @wn_vdot64    = private unnamed_addr constant [8 x i8] c"V-DOT64\00"
 @wn_report    = private unnamed_addr constant [13 x i8] c"REPORT-BENCH\00"
+@rope_ready = internal global i8 0, align 1
+@rope_cos   = internal global [1024 x float] zeroinitializer, align 16
+@rope_sin   = internal global [1024 x float] zeroinitializer, align 16
 @str_qwen3    = private unnamed_addr constant [90 x i8] c"PHASE01_LLVM_FORTH tokens=%lld/16 cosine=%.7f tok_per_sec=%.2f ms_per_tok=%.3f sink=%lld\0A\00"
 @wn_vq8mv     = private unnamed_addr constant [12 x i8] c"V-Q8-MATVEC\00"
 @wn_vfp32mv   = private unnamed_addr constant [14 x i8] c"V-FP32-MATVEC\00"
@@ -560,31 +564,35 @@ define internal i32 @simd_dot64(ptr noalias readonly %a, ptr noalias readonly %b
 
 ; --- Phase 01 Qwen3 AVX2+FMA Kernels ---
 
-; V-Q8-MATVEC: 2-row-blocked AVX2+FMA Q8_0 matvec (32-element blocks)
+; V-Q8-MATVEC: 4-row-blocked AVX2+FMA Q8_0 matvec (32-element blocks)
 define internal void @q8_matvec(ptr noalias readonly %x, ptr noalias readonly %wq, ptr noalias readonly %ws, ptr noalias writeonly %out, i64 %rows, i64 %cols) alwaysinline {
 entry:
   %nb = lshr i64 %cols, 5
   br label %row_loop
-
 row_loop:
-  %r = phi i64 [ 0, %entry ], [ %r.next, %row_end ]
+  %r = phi i64 [ 0, %entry ], [ %r.next, %store4 ]
   %r_done = icmp sge i64 %r, %rows
   br i1 %r_done, label %exit, label %blk_pre
-
 blk_pre:
   %r1 = add nuw nsw i64 %r, 1
-  %has2 = icmp slt i64 %r1, %rows
+  %r2 = add nuw nsw i64 %r, 2
+  %r3 = add nuw nsw i64 %r, 3
   %qrow0 = mul nsw i64 %r, %cols
   %srow0 = mul nsw i64 %r, %nb
   %qrow1 = add nsw i64 %qrow0, %cols
   %srow1 = add nsw i64 %srow0, %nb
-  br i1 %has2, label %blk_loop2, label %blk_loop1
-
-blk_loop2:
-  %b2 = phi i64 [ 0, %blk_pre ], [ %b2.next, %blk_loop2 ]
-  %acc0 = phi <8 x float> [ zeroinitializer, %blk_pre ], [ %acc0.n, %blk_loop2 ]
-  %acc1 = phi <8 x float> [ zeroinitializer, %blk_pre ], [ %acc1.n, %blk_loop2 ]
-  %xoff = shl nuw nsw i64 %b2, 5
+  %qrow2 = add nsw i64 %qrow1, %cols
+  %srow2 = add nsw i64 %srow1, %nb
+  %qrow3 = add nsw i64 %qrow2, %cols
+  %srow3 = add nsw i64 %srow2, %nb
+  br label %blk_loop4
+blk_loop4:
+  %b4 = phi i64 [ 0, %blk_pre ], [ %b4.next, %blk_loop4 ]
+  %acc0 = phi <8 x float> [ zeroinitializer, %blk_pre ], [ %acc0.n, %blk_loop4 ]
+  %acc1 = phi <8 x float> [ zeroinitializer, %blk_pre ], [ %acc1.n, %blk_loop4 ]
+  %acc2 = phi <8 x float> [ zeroinitializer, %blk_pre ], [ %acc2.n, %blk_loop4 ]
+  %acc3 = phi <8 x float> [ zeroinitializer, %blk_pre ], [ %acc3.n, %blk_loop4 ]
+  %xoff = shl nuw nsw i64 %b4, 5
   %xp0 = getelementptr inbounds float, ptr %x, i64 %xoff
   %xp1 = getelementptr inbounds float, ptr %xp0, i64 8
   %xp2 = getelementptr inbounds float, ptr %xp0, i64 16
@@ -593,14 +601,11 @@ blk_loop2:
   %xv1 = load <8 x float>, ptr %xp1, align 4
   %xv2 = load <8 x float>, ptr %xp2, align 4
   %xv3 = load <8 x float>, ptr %xp3, align 4
-
-  ; Row 0 block
   %qo0 = add nsw i64 %qrow0, %xoff
   %qp00 = getelementptr inbounds i8, ptr %wq, i64 %qo0
   %qp01 = getelementptr inbounds i8, ptr %qp00, i64 8
   %qp02 = getelementptr inbounds i8, ptr %qp00, i64 16
   %qp03 = getelementptr inbounds i8, ptr %qp00, i64 24
-  %q00 = sitofp <8 x i8> zeroinitializer to <8 x float>
   %w00b = load <8 x i8>, ptr %qp00, align 1
   %w01b = load <8 x i8>, ptr %qp01, align 1
   %w02b = load <8 x i8>, ptr %qp02, align 1
@@ -613,14 +618,13 @@ blk_loop2:
   %d01 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w01, <8 x float> %xv1, <8 x float> %d00)
   %d02 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w02, <8 x float> %xv2, <8 x float> %d01)
   %d03 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w03, <8 x float> %xv3, <8 x float> %d02)
-  %so0 = add nsw i64 %srow0, %b2
+  %so0 = add nsw i64 %srow0, %b4
   %sp0 = getelementptr inbounds float, ptr %ws, i64 %so0
   %sc0 = load float, ptr %sp0, align 4
   %sc0i = insertelement <8 x float> poison, float %sc0, i64 0
   %sc0v = shufflevector <8 x float> %sc0i, <8 x float> poison, <8 x i32> zeroinitializer
   %acc0.n = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %d03, <8 x float> %sc0v, <8 x float> %acc0)
 
-  ; Row 1 block
   %qo1 = add nsw i64 %qrow1, %xoff
   %qp10 = getelementptr inbounds i8, ptr %wq, i64 %qo1
   %qp11 = getelementptr inbounds i8, ptr %qp10, i64 8
@@ -638,78 +642,79 @@ blk_loop2:
   %d11 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w11, <8 x float> %xv1, <8 x float> %d10)
   %d12 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w12, <8 x float> %xv2, <8 x float> %d11)
   %d13 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w13, <8 x float> %xv3, <8 x float> %d12)
-  %so1 = add nsw i64 %srow1, %b2
+  %so1 = add nsw i64 %srow1, %b4
   %sp1 = getelementptr inbounds float, ptr %ws, i64 %so1
   %sc1 = load float, ptr %sp1, align 4
   %sc1i = insertelement <8 x float> poison, float %sc1, i64 0
   %sc1v = shufflevector <8 x float> %sc1i, <8 x float> poison, <8 x i32> zeroinitializer
   %acc1.n = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %d13, <8 x float> %sc1v, <8 x float> %acc1)
 
-  %b2.next = add nuw nsw i64 %b2, 1
-  %b2_done = icmp eq i64 %b2.next, %nb
-  br i1 %b2_done, label %store2, label %blk_loop2
+  %qo2 = add nsw i64 %qrow2, %xoff
+  %qp20 = getelementptr inbounds i8, ptr %wq, i64 %qo2
+  %qp21 = getelementptr inbounds i8, ptr %qp20, i64 8
+  %qp22 = getelementptr inbounds i8, ptr %qp20, i64 16
+  %qp23 = getelementptr inbounds i8, ptr %qp20, i64 24
+  %w20b = load <8 x i8>, ptr %qp20, align 1
+  %w21b = load <8 x i8>, ptr %qp21, align 1
+  %w22b = load <8 x i8>, ptr %qp22, align 1
+  %w23b = load <8 x i8>, ptr %qp23, align 1
+  %w20 = sitofp <8 x i8> %w20b to <8 x float>
+  %w21 = sitofp <8 x i8> %w21b to <8 x float>
+  %w22 = sitofp <8 x i8> %w22b to <8 x float>
+  %w23 = sitofp <8 x i8> %w23b to <8 x float>
+  %d20 = fmul <8 x float> %w20, %xv0
+  %d21 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w21, <8 x float> %xv1, <8 x float> %d20)
+  %d22 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w22, <8 x float> %xv2, <8 x float> %d21)
+  %d23 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w23, <8 x float> %xv3, <8 x float> %d22)
+  %so2 = add nsw i64 %srow2, %b4
+  %sp2 = getelementptr inbounds float, ptr %ws, i64 %so2
+  %sc2 = load float, ptr %sp2, align 4
+  %sc2i = insertelement <8 x float> poison, float %sc2, i64 0
+  %sc2v = shufflevector <8 x float> %sc2i, <8 x float> poison, <8 x i32> zeroinitializer
+  %acc2.n = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %d23, <8 x float> %sc2v, <8 x float> %acc2)
 
-store2:
+  %qo3 = add nsw i64 %qrow3, %xoff
+  %qp30 = getelementptr inbounds i8, ptr %wq, i64 %qo3
+  %qp31 = getelementptr inbounds i8, ptr %qp30, i64 8
+  %qp32 = getelementptr inbounds i8, ptr %qp30, i64 16
+  %qp33 = getelementptr inbounds i8, ptr %qp30, i64 24
+  %w30b = load <8 x i8>, ptr %qp30, align 1
+  %w31b = load <8 x i8>, ptr %qp31, align 1
+  %w32b = load <8 x i8>, ptr %qp32, align 1
+  %w33b = load <8 x i8>, ptr %qp33, align 1
+  %w30 = sitofp <8 x i8> %w30b to <8 x float>
+  %w31 = sitofp <8 x i8> %w31b to <8 x float>
+  %w32 = sitofp <8 x i8> %w32b to <8 x float>
+  %w33 = sitofp <8 x i8> %w33b to <8 x float>
+  %d30 = fmul <8 x float> %w30, %xv0
+  %d31 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w31, <8 x float> %xv1, <8 x float> %d30)
+  %d32 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w32, <8 x float> %xv2, <8 x float> %d31)
+  %d33 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w33, <8 x float> %xv3, <8 x float> %d32)
+  %so3 = add nsw i64 %srow3, %b4
+  %sp3 = getelementptr inbounds float, ptr %ws, i64 %so3
+  %sc3 = load float, ptr %sp3, align 4
+  %sc3i = insertelement <8 x float> poison, float %sc3, i64 0
+  %sc3v = shufflevector <8 x float> %sc3i, <8 x float> poison, <8 x i32> zeroinitializer
+  %acc3.n = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %d33, <8 x float> %sc3v, <8 x float> %acc3)
+
+  %b4.next = add nuw nsw i64 %b4, 1
+  %b4_done = icmp eq i64 %b4.next, %nb
+  br i1 %b4_done, label %store4, label %blk_loop4
+store4:
   %res0 = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %acc0.n)
   %res1 = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %acc1.n)
+  %res2 = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %acc2.n)
+  %res3 = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %acc3.n)
   %op0 = getelementptr inbounds float, ptr %out, i64 %r
   %op1 = getelementptr inbounds float, ptr %out, i64 %r1
+  %op2 = getelementptr inbounds float, ptr %out, i64 %r2
+  %op3 = getelementptr inbounds float, ptr %out, i64 %r3
   store float %res0, ptr %op0, align 4
   store float %res1, ptr %op1, align 4
-  %r2_next = add nuw nsw i64 %r, 2
-  br label %row_end
-
-blk_loop1:
-  %b1 = phi i64 [ 0, %blk_pre ], [ %b1.next, %blk_loop1 ]
-  %acc_s = phi <8 x float> [ zeroinitializer, %blk_pre ], [ %acc_s.n, %blk_loop1 ]
-  %xoff1 = shl nuw nsw i64 %b1, 5
-  %xp10 = getelementptr inbounds float, ptr %x, i64 %xoff1
-  %xp11 = getelementptr inbounds float, ptr %xp10, i64 8
-  %xp12 = getelementptr inbounds float, ptr %xp10, i64 16
-  %xp13 = getelementptr inbounds float, ptr %xp10, i64 24
-  %xv10 = load <8 x float>, ptr %xp10, align 4
-  %xv11 = load <8 x float>, ptr %xp11, align 4
-  %xv12 = load <8 x float>, ptr %xp12, align 4
-  %xv13 = load <8 x float>, ptr %xp13, align 4
-  %qo_s = add nsw i64 %qrow0, %xoff1
-  %qp_s0 = getelementptr inbounds i8, ptr %wq, i64 %qo_s
-  %qp_s1 = getelementptr inbounds i8, ptr %qp_s0, i64 8
-  %qp_s2 = getelementptr inbounds i8, ptr %qp_s0, i64 16
-  %qp_s3 = getelementptr inbounds i8, ptr %qp_s0, i64 24
-  %ws0 = sitofp <8 x i8> zeroinitializer to <8 x float>
-  %ws0b = load <8 x i8>, ptr %qp_s0, align 1
-  %ws1b = load <8 x i8>, ptr %qp_s1, align 1
-  %ws2b = load <8 x i8>, ptr %qp_s2, align 1
-  %ws3b = load <8 x i8>, ptr %qp_s3, align 1
-  %w_s0 = sitofp <8 x i8> %ws0b to <8 x float>
-  %w_s1 = sitofp <8 x i8> %ws1b to <8 x float>
-  %w_s2 = sitofp <8 x i8> %ws2b to <8 x float>
-  %w_s3 = sitofp <8 x i8> %ws3b to <8 x float>
-  %ds0 = fmul <8 x float> %w_s0, %xv10
-  %ds1 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w_s1, <8 x float> %xv11, <8 x float> %ds0)
-  %ds2 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w_s2, <8 x float> %xv12, <8 x float> %ds1)
-  %ds3 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %w_s3, <8 x float> %xv13, <8 x float> %ds2)
-  %so_s = add nsw i64 %srow0, %b1
-  %sp_s = getelementptr inbounds float, ptr %ws, i64 %so_s
-  %sc_s = load float, ptr %sp_s, align 4
-  %sc_si = insertelement <8 x float> poison, float %sc_s, i64 0
-  %sc_sv = shufflevector <8 x float> %sc_si, <8 x float> poison, <8 x i32> zeroinitializer
-  %acc_s.n = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %ds3, <8 x float> %sc_sv, <8 x float> %acc_s)
-  %b1.next = add nuw nsw i64 %b1, 1
-  %b1_done = icmp eq i64 %b1.next, %nb
-  br i1 %b1_done, label %store1, label %blk_loop1
-
-store1:
-  %res_s = call float @llvm.vector.reduce.fadd.v8f32(float 0.0, <8 x float> %acc_s.n)
-  %op_s = getelementptr inbounds float, ptr %out, i64 %r
-  store float %res_s, ptr %op_s, align 4
-  %r1_next = add nuw nsw i64 %r, 1
-  br label %row_end
-
-row_end:
-  %r.next = phi i64 [ %r2_next, %store2 ], [ %r1_next, %store1 ]
+  store float %res2, ptr %op2, align 4
+  store float %res3, ptr %op3, align 4
+  %r.next = add nuw nsw i64 %r, 4
   br label %row_loop
-
 exit:
   ret void
 }
@@ -796,28 +801,19 @@ done:
   ret void
 }
 
-; V-QKNORM-ROPE: Per-head RMSNorm + split-half NeoX RoPE (theta = 1e6)
-define internal void @kern_qknorm_rope(ptr %x, ptr readonly %wn, i64 %pos, i64 %nheads, i64 %hd) {
+; V-QKNORM-ROPE: Per-head RMSNorm + precomputed split-half NeoX RoPE (theta = 1e6)
+define internal void @init_rope_table(i64 %hd) {
 entry:
-  %tmp = alloca [128 x float], align 16
   %half = lshr i64 %hd, 1
   %hd_d = sitofp i64 %hd to double
+  br label %ploop
+ploop:
+  %pos = phi i64 [ 0, %entry ], [ %posn, %pend ]
   %pos_d = sitofp i64 %pos to double
-  br label %hloop
-
-hloop:
-  %h = phi i64 [ 0, %entry ], [ %hn, %hend ]
-  %hd_done = icmp sge i64 %h, %nheads
-  br i1 %hd_done, label %done, label %hbody
-
-hbody:
-  %hoff = mul nsw i64 %h, %hd
-  %xh = getelementptr inbounds float, ptr %x, i64 %hoff
-  call void @kern_rmsnorm(ptr %xh, ptr %wn, ptr %tmp, i64 %hd)
-  br label %rloop
-
-rloop:
-  %i = phi i64 [ 0, %hbody ], [ %in, %rloop ]
+  %poff = mul nuw nsw i64 %pos, %half
+  br label %iloop
+iloop:
+  %i = phi i64 [ 0, %ploop ], [ %in, %iloop ]
   %i2 = shl nuw nsw i64 %i, 1
   %i2d = sitofp i64 %i2 to double
   %exp_d = fdiv double %i2d, %hd_d
@@ -828,29 +824,73 @@ rloop:
   %sd = call double @sin(double %ang)
   %cf = fptrunc double %cd to float
   %sf = fptrunc double %sd to float
-  %p0 = getelementptr inbounds float, ptr %tmp, i64 %i
+  %idx = add nuw nsw i64 %poff, %i
+  %cp = getelementptr inbounds [1024 x float], ptr @rope_cos, i64 0, i64 %idx
+  %sp = getelementptr inbounds [1024 x float], ptr @rope_sin, i64 0, i64 %idx
+  store float %cf, ptr %cp, align 4
+  store float %sf, ptr %sp, align 4
+  %in = add nuw nsw i64 %i, 1
+  %id = icmp eq i64 %in, %half
+  br i1 %id, label %pend, label %iloop
+pend:
+  %posn = add nuw nsw i64 %pos, 1
+  %pd = icmp eq i64 %posn, 64
+  br i1 %pd, label %done, label %ploop
+done:
+  store i8 1, ptr @rope_ready, align 1
+  ret void
+}
+
+define internal void @kern_qknorm_rope(ptr %x, ptr readonly %wn, i64 %pos, i64 %nheads, i64 %hd) {
+entry:
+  %rdy = load i8, ptr @rope_ready, align 1
+  %need = icmp eq i8 %rdy, 0
+  br i1 %need, label %do_init, label %ready
+do_init:
+  call void @init_rope_table(i64 %hd)
+  br label %ready
+ready:
+  %tmp = alloca [128 x float], align 16
+  %half = lshr i64 %hd, 1
+  %poff = mul nuw nsw i64 %pos, %half
+  %cbase = getelementptr inbounds [1024 x float], ptr @rope_cos, i64 0, i64 %poff
+  %sbase = getelementptr inbounds [1024 x float], ptr @rope_sin, i64 0, i64 %poff
+  br label %hloop
+hloop:
+  %h = phi i64 [ 0, %ready ], [ %hn, %hend ]
+  %hd_done = icmp sge i64 %h, %nheads
+  br i1 %hd_done, label %done, label %hbody
+hbody:
+  %hoff = mul nsw i64 %h, %hd
+  %xh = getelementptr inbounds float, ptr %x, i64 %hoff
+  call void @kern_rmsnorm(ptr %xh, ptr %wn, ptr %tmp, i64 %hd)
+  br label %rloop
+rloop:
+  %i = phi i64 [ 0, %hbody ], [ %in, %rloop ]
   %ih = add nuw nsw i64 %i, %half
+  %p0 = getelementptr inbounds float, ptr %tmp, i64 %i
   %p1 = getelementptr inbounds float, ptr %tmp, i64 %ih
-  %x0 = load float, ptr %p0, align 4
-  %x1 = load float, ptr %p1, align 4
-  %xc = fmul float %x0, %cf
-  %xs = fmul float %x1, %sf
-  %y0 = fsub float %xc, %xs
-  %x0s = fmul float %x0, %sf
-  %x1c = fmul float %x1, %cf
-  %y1 = fadd float %x0s, %x1c
+  %cp = getelementptr inbounds float, ptr %cbase, i64 %i
+  %sp = getelementptr inbounds float, ptr %sbase, i64 %i
+  %x0 = load <8 x float>, ptr %p0, align 4
+  %x1 = load <8 x float>, ptr %p1, align 4
+  %cv = load <8 x float>, ptr %cp, align 4
+  %sv = load <8 x float>, ptr %sp, align 4
+  %xc = fmul <8 x float> %x0, %cv
+  %xs = fmul <8 x float> %x1, %sv
+  %y0 = fsub <8 x float> %xc, %xs
+  %x0s = fmul <8 x float> %x0, %sv
+  %y1 = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %x1, <8 x float> %cv, <8 x float> %x0s)
   %o0 = getelementptr inbounds float, ptr %xh, i64 %i
   %o1 = getelementptr inbounds float, ptr %xh, i64 %ih
-  store float %y0, ptr %o0, align 4
-  store float %y1, ptr %o1, align 4
-  %in = add nuw nsw i64 %i, 1
+  store <8 x float> %y0, ptr %o0, align 4
+  store <8 x float> %y1, ptr %o1, align 4
+  %in = add nuw nsw i64 %i, 8
   %rd = icmp eq i64 %in, %half
   br i1 %rd, label %hend, label %rloop
-
 hend:
   %hn = add nuw nsw i64 %h, 1
   br label %hloop
-
 done:
   ret void
 }
@@ -1353,6 +1393,7 @@ op_switch:
     i64 5,  label %op_loop
     i64 6,  label %op_i
     i64 7,  label %op_j
+    i64 8,  label %op_addlit
     i64 10, label %op_dup
     i64 11, label %op_drop
     i64 12, label %op_swap
@@ -1401,6 +1442,7 @@ op_switch:
     i64 55, label %op_emit
     i64 56, label %op_cr
     i64 57, label %op_nowns
+    i64 58, label %op_pstore
     i64 60, label %op_modelptr
     i64 61, label %op_vecsptr
     i64 62, label %op_veccount
@@ -1423,6 +1465,31 @@ op_switch:
     i64 88, label %op_vcosine
     i64 89, label %op_repqwen3
   ]
+
+op_addlit:
+  %alp = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %ip1
+  %alv = load i64, ptr %alp, align 8
+  %al_sp1 = sub nsw i64 %sp, 1
+  %al_dp = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %al_sp1
+  %al_top = load i64, ptr %al_dp, align 8
+  %al_sum = add i64 %al_top, %alv
+  store i64 %al_sum, ptr %al_dp, align 8
+  %ip_al = add nuw nsw i64 %ip1, 1
+  br label %next_step
+
+op_pstore:
+  ; ( n addr -- ) *addr += n
+  %ps1 = sub nsw i64 %sp, 1
+  %ps2 = sub nsw i64 %sp, 2
+  %pps1 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ps1
+  %pps2 = getelementptr inbounds [1024 x i64], ptr @dstack, i64 0, i64 %ps2
+  %ps_addr = load i64, ptr %pps1, align 8
+  %ps_n    = load i64, ptr %pps2, align 8
+  %p_ps = inttoptr i64 %ps_addr to ptr
+  %ps_old = load i64, ptr %p_ps, align 1
+  %ps_new = add i64 %ps_old, %ps_n
+  store i64 %ps_new, ptr %p_ps, align 1
+  br label %next_step
 
 op_exit:
   %rsp_z = icmp eq i64 %rsp, 0
@@ -2428,7 +2495,7 @@ op_repqwen3:
 next_step:
   %ip.next = phi i64 [ %target_ip, %op_call ], [ %ip_ex, %op_exit_pop ], [ %ip_lit, %op_lit ],
                      [ %ip_br, %op_branch ], [ %ip_0b, %op_0branch ], [ %ip1, %op_do ],
-                     [ %ip_lp, %op_loop ], [ %ip1, %op_i ], [ %ip1, %op_j ],
+                     [ %ip_lp, %op_loop ], [ %ip1, %op_i ], [ %ip1, %op_j ], [ %ip_al, %op_addlit ],
                      [ %ip1, %op_dup ], [ %ip1, %op_drop ], [ %ip1, %op_swap ],
                      [ %ip1, %op_over ], [ %ip1, %op_rot ], [ %ip1, %op_nip ],
                      [ %ip1, %op_2dup ], [ %ip1, %op_2drop ], [ %ip1, %op_tor ],
@@ -2444,7 +2511,7 @@ next_step:
                      [ %ip1, %op_cfetch ], [ %ip1, %op_cstore ], [ %ip1, %op_i8fetch ],
                      [ %ip1, %op_i32fetch ], [ %ip1, %op_i32store ], [ %ip1, %op_cmove_done ],
                      [ %ip1, %op_zero ], [ %ip1, %op_memcmp ], [ %ip1, %op_dot ],
-                     [ %ip1, %op_emit ], [ %ip1, %op_cr ], [ %ip1, %op_nowns ],
+                     [ %ip1, %op_emit ], [ %ip1, %op_cr ], [ %ip1, %op_nowns ], [ %ip1, %op_pstore ],
                      [ %ip1, %op_modelptr ], [ %ip1, %op_vecsptr ], [ %ip1, %op_veccount ],
                      [ %ip1, %op_iters ], [ %ip1, %op_scratch ], [ %ip1, %op_samples ],
                      [ %ip1, %op_vgram ], [ %ip1, %op_vlayer1 ], [ %ip1, %op_vlayer2 ],
@@ -2452,7 +2519,7 @@ next_step:
 
   %sp.next = phi i64 [ %sp, %op_call ], [ %sp, %op_exit_pop ], [ %sp_lit, %op_lit ],
                      [ %sp, %op_branch ], [ %sp_0b, %op_0branch ], [ %sp_do2, %op_do ],
-                     [ %sp, %op_loop ], [ %sp_i, %op_i ], [ %sp_j, %op_j ],
+                     [ %sp, %op_loop ], [ %sp_i, %op_i ], [ %sp_j, %op_j ], [ %sp, %op_addlit ],
                      [ %sp_dup, %op_dup ], [ %sp_drop, %op_drop ], [ %sp, %op_swap ],
                      [ %sp_over, %op_over ], [ %sp, %op_rot ], [ %np1, %op_nip ],
                      [ %sp_2dup, %op_2dup ], [ %sp_2drop, %op_2drop ], [ %sp_tor, %op_tor ],
@@ -2468,7 +2535,7 @@ next_step:
                      [ %sp, %op_cfetch ], [ %cs2, %op_cstore ], [ %sp, %op_i8fetch ],
                      [ %sp, %op_i32fetch ], [ %w322, %op_i32store ], [ %cm3, %op_cmove_done ],
                      [ %zr2, %op_zero ], [ %mc2, %op_memcmp ], [ %dt1, %op_dot ],
-                     [ %em1, %op_emit ], [ %sp, %op_cr ], [ %sp_ns, %op_nowns ],
+                     [ %em1, %op_emit ], [ %sp, %op_cr ], [ %sp_ns, %op_nowns ], [ %ps2, %op_pstore ],
                      [ %sp_mp, %op_modelptr ], [ %sp_vp, %op_vecsptr ], [ %sp_vc, %op_veccount ],
                      [ %sp_it, %op_iters ], [ %sp_sc, %op_scratch ], [ %sp_sm, %op_samples ],
                      [ %vg4, %op_vgram ], [ %l15, %op_vlayer1 ], [ %l26, %op_vlayer2 ],
@@ -2476,7 +2543,7 @@ next_step:
 
   %rsp.next = phi i64 [ %rsp_call, %op_call ], [ %rsp_ex, %op_exit_pop ], [ %rsp, %op_lit ],
                       [ %rsp, %op_branch ], [ %rsp, %op_0branch ], [ %rsp, %op_do ],
-                      [ %rsp, %op_loop ], [ %rsp, %op_i ], [ %rsp, %op_j ],
+                      [ %rsp, %op_loop ], [ %rsp, %op_i ], [ %rsp, %op_j ], [ %rsp, %op_addlit ],
                       [ %rsp, %op_dup ], [ %rsp, %op_drop ], [ %rsp, %op_swap ],
                       [ %rsp, %op_over ], [ %rsp, %op_rot ], [ %rsp, %op_nip ],
                       [ %rsp, %op_2dup ], [ %rsp, %op_2drop ], [ %rsp_tor, %op_tor ],
@@ -2492,7 +2559,7 @@ next_step:
                       [ %rsp, %op_cfetch ], [ %rsp, %op_cstore ], [ %rsp, %op_i8fetch ],
                       [ %rsp, %op_i32fetch ], [ %rsp, %op_i32store ], [ %rsp, %op_cmove_done ],
                       [ %rsp, %op_zero ], [ %rsp, %op_memcmp ], [ %rsp, %op_dot ],
-                      [ %rsp, %op_emit ], [ %rsp, %op_cr ], [ %rsp, %op_nowns ],
+                      [ %rsp, %op_emit ], [ %rsp, %op_cr ], [ %rsp, %op_nowns ], [ %rsp, %op_pstore ],
                       [ %rsp, %op_modelptr ], [ %rsp, %op_vecsptr ], [ %rsp, %op_veccount ],
                       [ %rsp, %op_iters ], [ %rsp, %op_scratch ], [ %rsp, %op_samples ],
                       [ %rsp, %op_vgram ], [ %rsp, %op_vlayer1 ], [ %rsp, %op_vlayer2 ],
@@ -2500,7 +2567,7 @@ next_step:
 
   %lsp.next = phi i64 [ %lsp, %op_call ], [ %lsp, %op_exit_pop ], [ %lsp, %op_lit ],
                       [ %lsp, %op_branch ], [ %lsp, %op_0branch ], [ %lsp_do, %op_do ],
-                      [ %lsp_lp, %op_loop ], [ %lsp, %op_i ], [ %lsp, %op_j ],
+                      [ %lsp_lp, %op_loop ], [ %lsp, %op_i ], [ %lsp, %op_j ], [ %lsp, %op_addlit ],
                       [ %lsp, %op_dup ], [ %lsp, %op_drop ], [ %lsp, %op_swap ],
                       [ %lsp, %op_over ], [ %lsp, %op_rot ], [ %lsp, %op_nip ],
                       [ %lsp, %op_2dup ], [ %lsp, %op_2drop ], [ %lsp, %op_tor ],
@@ -2516,7 +2583,7 @@ next_step:
                       [ %lsp, %op_cfetch ], [ %lsp, %op_cstore ], [ %lsp, %op_i8fetch ],
                       [ %lsp, %op_i32fetch ], [ %lsp, %op_i32store ], [ %lsp, %op_cmove_done ],
                       [ %lsp, %op_zero ], [ %lsp, %op_memcmp ], [ %lsp, %op_dot ],
-                      [ %lsp, %op_emit ], [ %lsp, %op_cr ], [ %lsp, %op_nowns ],
+                      [ %lsp, %op_emit ], [ %lsp, %op_cr ], [ %lsp, %op_nowns ], [ %lsp, %op_pstore ],
                       [ %lsp, %op_modelptr ], [ %lsp, %op_vecsptr ], [ %lsp, %op_veccount ],
                       [ %lsp, %op_iters ], [ %lsp, %op_scratch ], [ %lsp, %op_samples ],
                       [ %lsp, %op_vgram ], [ %lsp, %op_vlayer1 ], [ %lsp, %op_vlayer2 ],
@@ -2698,6 +2765,7 @@ define internal void @init_dict() {
   call void @dict_add(ptr @wn_zgt,      i64 43)
   call void @dict_add(ptr @wn_fetch,    i64 44)
   call void @dict_add(ptr @wn_store,    i64 45)
+  call void @dict_add(ptr @wn_pstore,   i64 58)
   call void @dict_add(ptr @wn_cfetch,   i64 46)
   call void @dict_add(ptr @wn_cstore,   i64 47)
   call void @dict_add(ptr @wn_i8fetch,  i64 48)
@@ -2909,6 +2977,26 @@ normal_word:
   br i1 %is_comp, label %compile_word, label %exec_word
 
 compile_word:
+  %is_plus_op = icmp eq i64 %op, 21
+  br i1 %is_plus_op, label %chk_fuse_add, label %emit_normal_op
+
+chk_fuse_add:
+  %h_fa = load i64, ptr @here, align 8
+  %ge2 = icmp sge i64 %h_fa, 2
+  br i1 %ge2, label %chk_prev_lit, label %emit_normal_op
+
+chk_prev_lit:
+  %hm2 = sub nsw i64 %h_fa, 2
+  %p_hm2 = getelementptr inbounds [65536 x i64], ptr @code, i64 0, i64 %hm2
+  %prev_op = load i64, ptr %p_hm2, align 8
+  %was_lit = icmp eq i64 %prev_op, 1
+  br i1 %was_lit, label %do_fuse_add, label %emit_normal_op
+
+do_fuse_add:
+  store i64 8, ptr %p_hm2, align 8 ; OP_ADD_LIT
+  br label %loop
+
+emit_normal_op:
   call void @emit_cell(i64 %op)
   br label %loop
 
