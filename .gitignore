@@ -4,7 +4,7 @@
 *.elf
 bench/ref_jev_O2
 bench/ref_jev_O3
-llvm_forth/forth_jev
+phases/05_ebpf_jev/forth_jev
 phases/01_qwen3/qwen3_forth_x86_64
 phases/01_qwen3/ref_qwen3_O2
 phases/01_qwen3/ref_qwen3_O3

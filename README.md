@@ -17,7 +17,7 @@ Every AI engine in Cygnet follows the same two-layer design:
      - **ARM64 (Apple M2 Pro, NEON):** 4-row-blocked `sdot.4s` + 3-instruction `addp.4s` horizontal reduction, keeping the entire 64-byte input vector resident in 4 `<16 x i8>` NEON registers across all 64 rows.
 2. **Portable Forth Programs (`.fs`)** — parsed, compiled to threaded bytecode at startup, and executed by the LLVM IR Forth VM:
    - Orchestrate model forward/backward passes, state management, decision gates, parity verification, training loops, fault triage, and benchmark timing.
-   - For Phase 05, the **exact same unmodified Forth script** (`llvm_forth/jev.fs`) runs on both Apple Silicon ARM64 and QEMU x86-64 Linux 6.12.
+   - For Phase 05, the **exact same unmodified Forth script** (`phases/05_ebpf_jev/jev.fs`) runs on both Apple Silicon ARM64 and QEMU x86-64 Linux 6.12.
 
 ---
 
@@ -29,7 +29,7 @@ Every AI engine in Cygnet follows the same two-layer design:
 | **02** | `02-baremetal-os` (Multiboot 1 Bare-Metal x86-64 OS, zero Linux, zero libc) | `phases/02_baremetal_os/boot.s` + `phases/02_baremetal_os/kernel.ll` → `forth_os.elf` | **`12,520 B` (`12.2 KiB`)** stripped ELF32-wrapped 64-bit OS (compact footprint alongside reference `25,404 B`), boots in `46.4M` RDTSC cycles, runs Ring 0 Forth INT8 inference, ACPI poweroff |
 | **03** | `03-minigpt-train` (From-scratch FP32 Trainer + 80×24 UTF-8 Braille TUI) | `phases/03_minigpt_train/train_vm.ll` + `phases/03_minigpt_train/train.fs` (57 lines) | Trained 160 steps on TinyShakespeare (`1.1 MB`, 65-char vocab): **`loss 4.1740 → 2.0828`**, **`grad_cos=0.9999999`**, **`2,693.8 tok/s`** (`3.80 s`), live UTF-8 Braille (`U+28FF`) curve + sample |
 | **04** | `04-ring1-kernel-surgeon` (3-action safety policy, static x86-64 patcher, live `#PF`/`#DE`/`#UD` healing) | `phases/04_ring1_surgeon/surgeon_vm.ll` + `phases/04_ring1_surgeon/surgeon.fs` (43 lines) | **`122/122` (`100.00%` pass@1)** on reference held-out `scenarios_600.jsonl` (building on GRPO MiniCPM5-2B's `97.54%`), **`0` dangerous**, **`92/92` valid patches**, **`4.03 µs/decision`**, **`3/3` live hardware trap recoveries** |
-| **05** | `05-ebpf-jev` (Linux `6.12` 21 KB INT8 RNN, `500/500` `0-LSB` parity) | `llvm_forth/forth_vm_x86_64.ll` + `llvm_forth/jev.fs` (65 lines; plus `forth_vm.ll` for ARM64) | **`500/500` (`0-LSB`) parity**, **`5.49 µs/inf`** in QEMU x86-64 Linux 6.12 (**2.20x** over C `-O2` baseline, **1.51x** over C `-O3`); **`116.52 ns/inf`** on native M2 Pro (**3.83x** over C `-O2`, **3.79x** over C `-O3`) |
+| **05** | `05-ebpf-jev` (Linux `6.12` 21 KB INT8 RNN, `500/500` `0-LSB` parity) | `phases/05_ebpf_jev/forth_vm_x86_64.ll` + `phases/05_ebpf_jev/jev.fs` (65 lines; plus `forth_vm.ll` for ARM64) | **`500/500` (`0-LSB`) parity**, **`5.49 µs/inf`** in QEMU x86-64 Linux 6.12 (**2.20x** over C `-O2` baseline, **1.51x** over C `-O3`); **`116.52 ns/inf`** on native M2 Pro (**3.83x** over C `-O2`, **3.79x** over C `-O3`) |
 
 ---
 
@@ -110,7 +110,7 @@ Applying *Thinking Forth* factorization (`+!`, pointer-stepping loops, stack-kep
 
 | Forth Program | Before | After Factorization | Reduction |
 |---|---:|---:|---:|
-| `llvm_forth/jev.fs` | 135 lines (3,572 B) | **65 lines (1,841 B)** | `-51.9%` lines |
+| `phases/05_ebpf_jev/jev.fs` | 135 lines (3,572 B) | **65 lines (1,841 B)** | `-51.9%` lines |
 | `phases/01_qwen3/qwen3.fs` | 139 lines (4,324 B) | **74 lines (2,369 B)** | `-46.8%` lines |
 | `phases/03_minigpt_train/train.fs` | 113 lines (4,048 B) | **57 lines (1,973 B)** | `-49.6%` lines |
 | `phases/04_ring1_surgeon/surgeon.fs` | 103 lines (3,037 B) | **43 lines (1,159 B)** | `-58.3%` lines |
@@ -123,23 +123,20 @@ Applying *Thinking Forth* factorization (`+!`, pointer-stepping loops, stack-kep
 ```text
 cygnet/
 ├── Makefile                           # Builds & benchmarks native ARM64 + zero-Docker QEMU x86-64 (all 5 phases)
-├── llvm_forth/
-│   ├── forth_vm.ll                    # Phase 05: Pure LLVM IR Forth VM + ARM64 NEON sdot/addp kernels
-│   ├── forth_vm_x86_64.ll             # Phase 05: Pure LLVM IR Forth VM + x86-64 AVX2 vpmaddwd/vphaddd kernels
-│   └── jev.fs                         # Phase 05: Portable eBPF-Jev inference, parity & benchmark program in Forth
 ├── phases/
 │   ├── 01_qwen3/                      # Phase 01: qwen3_vm.ll, qwen3.fs, gen_qwen3.py, ref_qwen3.c
 │   ├── 02_baremetal_os/               # Phase 02: boot.s, kernel.ll, linker.ld -> 12.2 KiB forth_os.elf
 │   ├── 03_minigpt_train/              # Phase 03: train_vm.ll, train.fs (SGEMM + AdamW + Braille TUI)
-│   └── 04_ring1_surgeon/              # Phase 04: surgeon_vm.ll, surgeon.fs, pack_scenarios.py
+│   ├── 04_ring1_surgeon/              # Phase 04: surgeon_vm.ll, surgeon.fs, pack_scenarios.py
+│   └── 05_ebpf_jev/                   # Phase 05: forth_vm.ll (NEON), forth_vm_x86_64.ll (AVX2), jev.fs
 ├── qemu_x86/
 │   ├── fetch_and_build_vm.py          # Zero-Docker Debian trixie Linux 6.12 kernel + glibc 2.41 sysroot + initramfs builder
 │   └── guest_bench.sh                 # In-guest runner for Phases 01, 03, 04, 05
 ├── bench/
-│   ├── ref_jev.c                      # Reference wrapper around unmodified upstream bpf/ebpf_jev_common.h
+│   ├── ref_jev.c                      # Reference wrapper around unmodified reference bpf/ebpf_jev_common.h
 │   └── run_benchmark.py               # Interleaved multi-trial benchmark harness
 └── scripts/
-    └── pack_vectors.py                # Packs upstream parity_vectors.json into 192-byte-aligned binary records
+    └── pack_vectors.py                # Packs reference parity_vectors.json into 192-byte-aligned binary records
 ```
 
 ---

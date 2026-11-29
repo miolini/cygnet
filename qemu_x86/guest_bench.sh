@@ -29,4 +29,4 @@ MODEL=reference/llm.asm/05-ebpf-jev/ml/out/ebpf_jev_model.bin
 VECS=data/parity_vectors.bin
 ./qemu_x86/ref_jev_O2 "$MODEL" "$VECS" 20
 ./qemu_x86/ref_jev_O3 "$MODEL" "$VECS" 20
-./qemu_x86/forth_jev_x86_64 llvm_forth/jev.fs "$MODEL" "$VECS" 20
+./qemu_x86/forth_jev_x86_64 phases/05_ebpf_jev/jev.fs "$MODEL" "$VECS" 20

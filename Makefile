@@ -15,7 +15,7 @@ ITERS    ?= 200
 
 .PHONY: all bench bench-qemu bench-all-qemu phases-x86 verify-ir clean
 
-all: $(VECS) bench/ref_jev_O2 bench/ref_jev_O3 llvm_forth/forth_jev
+all: $(VECS) bench/ref_jev_O2 bench/ref_jev_O3 phases/05_ebpf_jev/forth_jev
 
 $(VECS): scripts/pack_vectors.py reference/llm.asm/05-ebpf-jev/ml/out/parity_vectors.json
 	python3 scripts/pack_vectors.py
@@ -26,20 +26,20 @@ bench/ref_jev_O2: bench/ref_jev.c reference/llm.asm/05-ebpf-jev/bpf/ebpf_jev_com
 bench/ref_jev_O3: bench/ref_jev.c reference/llm.asm/05-ebpf-jev/bpf/ebpf_jev_common.h
 	$(CLANG) -O3 -mcpu=apple-m2 bench/ref_jev.c -o $@
 
-llvm_forth/forth_vm.bc: llvm_forth/forth_vm.ll
+phases/05_ebpf_jev/forth_vm.bc: phases/05_ebpf_jev/forth_vm.ll
 	$(OPT) -O3 $< -o $@
 
-llvm_forth/forth_vm.o: llvm_forth/forth_vm.bc
+phases/05_ebpf_jev/forth_vm.o: phases/05_ebpf_jev/forth_vm.bc
 	$(LLC) -mcpu=apple-m2 -O3 -filetype=obj $< -o $@
 
-llvm_forth/forth_jev: llvm_forth/forth_vm.o
+phases/05_ebpf_jev/forth_jev: phases/05_ebpf_jev/forth_vm.o
 	$(CLANG) $< -o $@
 
 bench: all
 	python3 bench/run_benchmark.py --iters $(ITERS)
 
 verify-ir:
-	@for f in llvm_forth/forth_vm.ll llvm_forth/forth_vm_x86_64.ll phases/01_qwen3/qwen3_vm.ll phases/02_baremetal_os/kernel.ll phases/03_minigpt_train/train_vm.ll phases/04_ring1_surgeon/surgeon_vm.ll; do \
+	@for f in phases/05_ebpf_jev/forth_vm.ll phases/05_ebpf_jev/forth_vm_x86_64.ll phases/01_qwen3/qwen3_vm.ll phases/02_baremetal_os/kernel.ll phases/03_minigpt_train/train_vm.ll phases/04_ring1_surgeon/surgeon_vm.ll; do \
 		$(OPT) -passes=verify -disable-output "$$f" && echo "VERIFY OK: $$f"; \
 	done
 
@@ -75,7 +75,7 @@ phases-x86: $(VECS)
 	$(X86_LD) qemu_x86/ref_jev_O2.o -lc $(LIBDIR)/crtn.o -o qemu_x86/ref_jev_O2
 	$(CLANG) --target=x86_64-linux-gnu -O3 -march=x86-64-v3 -fno-pie $(X86_INC) -c bench/ref_jev.c -o qemu_x86/ref_jev_O3.o
 	$(X86_LD) qemu_x86/ref_jev_O3.o -lc $(LIBDIR)/crtn.o -o qemu_x86/ref_jev_O3
-	$(OPT) -O3 llvm_forth/forth_vm_x86_64.ll -o qemu_x86/forth_vm_x86_64.bc
+	$(OPT) -O3 phases/05_ebpf_jev/forth_vm_x86_64.ll -o qemu_x86/forth_vm_x86_64.bc
 	$(LLC) -mtriple=x86_64-unknown-linux-gnu -mcpu=x86-64-v3 -O3 -filetype=obj qemu_x86/forth_vm_x86_64.bc -o qemu_x86/forth_vm_x86_64.o
 	$(X86_LD) qemu_x86/forth_vm_x86_64.o -lc $(LIBDIR)/crtn.o -o qemu_x86/forth_jev_x86_64
 
@@ -89,7 +89,7 @@ bench-qemu: phases-x86
 bench-all-qemu: bench-qemu
 
 clean:
-	rm -f bench/ref_jev_O2 bench/ref_jev_O3 llvm_forth/forth_vm.bc llvm_forth/forth_vm.o llvm_forth/forth_jev \
+	rm -f bench/ref_jev_O2 bench/ref_jev_O3 phases/05_ebpf_jev/*.bc phases/05_ebpf_jev/*.o phases/05_ebpf_jev/forth_jev \
 	      phases/01_qwen3/*.bc phases/01_qwen3/*.o phases/01_qwen3/qwen3_forth_x86_64 phases/01_qwen3/ref_qwen3_O2 phases/01_qwen3/ref_qwen3_O3 \
 	      phases/02_baremetal_os/*.bc phases/02_baremetal_os/*.o phases/02_baremetal_os/*.elf \
 	      phases/03_minigpt_train/*.bc phases/03_minigpt_train/*.o phases/03_minigpt_train/train_forth_x86_64 \

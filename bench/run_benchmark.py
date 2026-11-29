@@ -9,7 +9,7 @@ import sys
 
 MODEL = "reference/llm.asm/05-ebpf-jev/ml/out/ebpf_jev_model.bin"
 VECS = "data/parity_vectors.bin"
-SCRIPT = "llvm_forth/jev.fs"
+SCRIPT = "phases/05_ebpf_jev/jev.fs"
 
 LINE_RE = re.compile(
     r"^(?P<tag>\S+)\s+parity=(?P<parity>\S+)\s+total_inferences=(?P<n>\d+)\s+"
@@ -42,7 +42,7 @@ def main():
     targets = [
         ("Ref C (-O2, upstream Makefile)", ["./bench/ref_jev_O2", MODEL, VECS, str(args.iters)], "bench/ref_jev_O2"),
         ("Ref C (-O3 -mcpu=apple-m2)",     ["./bench/ref_jev_O3", MODEL, VECS, str(args.iters)], "bench/ref_jev_O3"),
-        ("Ours: Pure LLVM IR + Forth",     ["./llvm_forth/forth_jev", SCRIPT, MODEL, VECS, str(args.iters)], "llvm_forth/forth_jev"),
+        ("Cygnet: Pure LLVM IR + Forth",   ["./phases/05_ebpf_jev/forth_jev", SCRIPT, MODEL, VECS, str(args.iters)], "phases/05_ebpf_jev/forth_jev"),
     ]
 
     results = {name: [] for name, _, _ in targets}
