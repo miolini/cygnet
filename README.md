@@ -217,7 +217,7 @@ Combining *Thinking Forth* factorization, `OP_ADD_LIT` peephole fusion, `+!`, `O
 | **Phase 03** (`train`) | **`34,888 B`** | `4,048 B` → `1,950 B` → **`1,683 B`** (`-58.4%`) | **`36,571 B`** |
 | **Phase 04** (`surgeon`) | **`16,136 B`** | `3,037 B` → `1,157 B` → **`902 B`** (`-70.3%`) | **`17,038 B`** |
 | **Phase 05** (`ebpf_jev`) | **`14,912 B`** | `3,572 B` → `1,839 B` → **`1,522 B`** (`-57.4%`) | **`16,434 B`** |
-| **Total `.fs` Scripts** | — | `14,981 B` → `7,237 B` → **`5,989 B`** (**`-60.0%`**) | — |
+| **Total `.fs` Scripts** | — | `18,026 B` → `10,282 B` → **`8,430 B`** (**`-53.2%`**) | — |
 
 ---
 
@@ -227,13 +227,16 @@ Combining *Thinking Forth* factorization, `OP_ADD_LIT` peephole fusion, `+!`, `O
 # Prerequisites on macOS (Homebrew)
 brew install llvm lld qemu xz zstd
 
-# 1. Verify all 6 pure LLVM IR modules (opt -passes=verify)
+# 1. Verify all 7 pure LLVM IR modules (opt -passes=verify)
 make verify-ir
 
 # 2. Build all 5 phases + boot bare-metal Ring 0 OS & Linux 6.12 in QEMU x86-64
 make clean && make bench-all-qemu
 
-# 3. Run native Apple Silicon ARM64 interleaved benchmark (Phase 05)
+# 3. Run real Qwen3-0.6B (.asmbin v2) on x86-64 Linux (4 threads)
+./phases/01_qwen3/qwen3_06b_x86_64 data/min/qwen3_06b.fs qwen3-0.6b-q8_0.asmbin "Explain how a CPU cache works in 2 sentences." 64 4
+
+# 4. Run native Apple Silicon ARM64 interleaved benchmark (Phase 05)
 make bench
 ```
 
