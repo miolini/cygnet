@@ -23,7 +23,7 @@ Cygnet explores how a **hand-written LLVM IR (`.ll`) Forth virtual machine** exe
 
 | Phase | Workload | Stripped x86-64 ELF | Minified `.fs` | AMD Ryzen 9 7950X KVM Result |
 |---|---|---:|---:|---|
-| [**01**](#phase-01--qwen3-q8_0-transformer) | Qwen3 `Q8_0` Transformer (GQA, QK-Norm, NeoX RoPE, SwiGLU) | `19,712 B` | `1,882 B` | **`33,236 tok/s`** (`9.76x` over Ref C `-O2`, `16/16` exact, `cos=0.9999999`) |
+| [**01**](#phase-01--qwen3-q8_0-transformer) | Qwen3 `Q8_0` Transformer (4L parity + **Real `Qwen3-0.6B`** `.asmbin` v2) | `19,712 B` / `20,416 B` | `1,882 B` / `2,441 B` | **`33,236 tok/s`** (4L) · **`59.4 tok/s`** (`Qwen3-0.6B`, `4T`) |
 | [**02**](#phase-02--bare-metal-ring-0-forth-os) | Bare-Metal Ring 0 Forth OS (Multiboot 1, 80×25 VGA + COM1 REPL) | `16,664 B` | embedded | **~45 ms cold boot** (`253.7M` RDTSC cycles), zero Linux / zero libc |
 | [**03**](#phase-03--from-scratch-mini-gpt-trainer) | From-Scratch Mini-GPT Trainer (AVX2+FMA SGEMM + AdamW + Braille TUI) | `34,888 B` | `1,683 B` | **`206,941 tok/s`** (`0.05 s` for 160 steps, `loss 4.17 → 2.08`, `grad_cos=0.9999999`) |
 | [**04**](#phase-04--kernel-surgeon--live-patching) | Kernel Surgeon (3-Action Safety Policy + Static Patcher + Live Traps) | `16,136 B` | `902 B` | **`122/122` (`100.0%` pass@1)**, `0` dangerous, **`139.2 ns/dec`**, `3/3` live traps |
@@ -38,7 +38,26 @@ Cygnet explores how a **hand-written LLVM IR (`.ll`) Forth virtual machine** exe
 
 ## Phase 01 · Qwen3 `Q8_0` Transformer
 
-**Files:** [`phases/01_qwen3/qwen3_vm.ll`](phases/01_qwen3/qwen3_vm.ll) · [`phases/01_qwen3/qwen3.fs`](phases/01_qwen3/qwen3.fs) · [`phases/01_qwen3/gen_qwen3.py`](phases/01_qwen3/gen_qwen3.py) · [`phases/01_qwen3/ref_qwen3.c`](phases/01_qwen3/ref_qwen3.c)
+**Files:** [`phases/01_qwen3/qwen3_vm.ll`](phases/01_qwen3/qwen3_vm.ll) · [`phases/01_qwen3/qwen3.fs`](phases/01_qwen3/qwen3.fs) · [`phases/01_qwen3/qwen3_06b_vm.ll`](phases/01_qwen3/qwen3_06b_vm.ll) · [`phases/01_qwen3/qwen3_06b.fs`](phases/01_qwen3/qwen3_06b.fs) · [`phases/01_qwen3/gen_qwen3.py`](phases/01_qwen3/gen_qwen3.py) · [`phases/01_qwen3/ref_qwen3.c`](phases/01_qwen3/ref_qwen3.c)
+
+### 1A. Real `Qwen/Qwen3-0.6B` (`.asmbin` v2, `613.7 MiB`)
+
+Zero-copy `mmap()` of the `.asmbin` v2 weight pack (`28L`, `D=1024`, GQA `16Q/8KV`, `HD=128`, `FF=3072`, `V=151,936`, FP16 block scales, built-in BPE tokenizer + Qwen3 chat template) driven by [`qwen3_06b.fs`](phases/01_qwen3/qwen3_06b.fs) (`2,441 B` minified) and [`qwen3_06b_vm.ll`](phases/01_qwen3/qwen3_06b_vm.ll) (`20,416 B` stripped ELF). Uses single-pass activation Q8 quantization, `vpsignb` + `vpmaddubsw` + `vpmaddwd` INT8×INT8 dot products, `vcvtph2ps` 4-block FP16 scale conversion, and a persistent lock-free `pthread` worker pool.
+
+| Threads (Ryzen 9 7950X) | `alesha-pro/llm.asm` (`asm-llm`, `15,064 B`) | Cygnet (`qwen3_06b` + `qwen3_06b.min.fs`) |
+|---:|---|---|
+| **1T** | `63.88` prefill / `49.82` decode tok/s | `49.27` prefill / `39.04` decode tok/s |
+| **4T** | `85.67` prefill / `67.02` decode tok/s | **`80.46` prefill / `59.40` decode tok/s** (`16.84 ms/tok`) |
+| **8T** | `88.69` prefill / `63.75` decode tok/s | `78.26` prefill / `57.87` decode tok/s |
+| **16T** | `82.36` prefill / `60.52` decode tok/s | `81.28` prefill / `56.02` decode tok/s |
+
+<div align="center">
+<img src="assets/p01-qwen3-06b.png" alt="Phase 01 Real Qwen3-0.6B Generation on Ryzen 9 7950X KVM" width="640" />
+<br />
+<sub><b>Ryzen 9 7950X KVM (Linux 6.12):</b> Real <code>Qwen/Qwen3-0.6B</code> greedy generation &amp; reasoning in <code>20.4 KB</code> ELF + <code>2.4 KB</code> Forth</sub>
+</div>
+
+### 1B. 4-Layer `Q8_0` Parity & Throughput Benchmark
 
 4-layer Qwen3 architecture (`D=128`, GQA `4Q/2KV`, `HD=32`, per-head QK-Norm, split-half NeoX RoPE `theta=1e6`, SwiGLU `FF=256`, tied LM head, `V=256`) with **4-row-blocked AVX2+FMA `Q8_0` matvec**, **precomputed RoPE cos/sin tables**, and **zero-copy KV-cache writes** (writing `K`/`V` directly into the cache and running `V-QKNORM-ROPE` in-place).
 
@@ -192,7 +211,8 @@ Combining *Thinking Forth* factorization, `OP_ADD_LIT` peephole fusion, `+!`, `O
 
 | Phase | Stripped x86-64 ELF | Forth Source (Original → Factored → Minified) | Total Packaged |
 |---|---:|---:|---:|
-| **Phase 01** (`qwen3`) | **`19,712 B`** | `4,324 B` → `2,291 B` → **`1,882 B`** (`-56.5%`) | **`21,594 B`** |
+| **Phase 01** (`qwen3` 4L) | **`19,712 B`** | `4,324 B` → `2,291 B` → **`1,882 B`** (`-56.5%`) | **`21,594 B`** |
+| **Phase 01** (`qwen3_06b`) | **`20,416 B`** | `3,045 B` → **`2,441 B`** (`-19.8%`) | **`22,857 B`** |
 | **Phase 02** (`forth_os`) | **`16,664 B`** | embedded Ring 0 Forth | **`16,664 B`** |
 | **Phase 03** (`train`) | **`34,888 B`** | `4,048 B` → `1,950 B` → **`1,683 B`** (`-58.4%`) | **`36,571 B`** |
 | **Phase 04** (`surgeon`) | **`16,136 B`** | `3,037 B` → `1,157 B` → **`902 B`** (`-70.3%`) | **`17,038 B`** |
@@ -223,9 +243,9 @@ make bench
 ```text
 cygnet/
 ├── Makefile                           # Native ARM64 + zero-Docker QEMU x86-64 builds (all 5 phases)
-├── assets/                            # 10 live AMD Ryzen 9 7950X QEMU/KVM VGA screenshots (2 per phase)
+├── assets/                            # 11 live AMD Ryzen 9 7950X QEMU/KVM VGA screenshots
 ├── phases/
-│   ├── 01_qwen3/                      # qwen3_vm.ll, qwen3.fs, gen_qwen3.py, ref_qwen3.c
+│   ├── 01_qwen3/                      # qwen3_vm.ll, qwen3.fs, qwen3_06b_vm.ll, qwen3_06b.fs, gen_qwen3.py, ref_qwen3.c
 │   ├── 02_baremetal_os/               # boot.s, kernel.ll, linker.ld -> 16.3 KiB forth_os.elf
 │   ├── 03_minigpt_train/              # train_vm.ll (fused SGEMM+SiLU), train.fs
 │   ├── 04_ring1_surgeon/              # surgeon_vm.ll, surgeon.fs, pack_scenarios.py

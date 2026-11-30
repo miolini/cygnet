@@ -40,7 +40,7 @@ bench: all
 	python3 bench/run_benchmark.py --iters $(ITERS)
 
 verify-ir:
-	@for f in phases/05_ebpf_jev/forth_vm.ll phases/05_ebpf_jev/forth_vm_x86_64.ll phases/01_qwen3/qwen3_vm.ll phases/02_baremetal_os/kernel.ll phases/03_minigpt_train/train_vm.ll phases/04_ring1_surgeon/surgeon_vm.ll; do \
+	@for f in phases/05_ebpf_jev/forth_vm.ll phases/05_ebpf_jev/forth_vm_x86_64.ll phases/01_qwen3/qwen3_vm.ll phases/01_qwen3/qwen3_06b_vm.ll phases/02_baremetal_os/kernel.ll phases/03_minigpt_train/train_vm.ll phases/04_ring1_surgeon/surgeon_vm.ll; do \
 		$(OPT) -passes=verify -disable-output "$$f" && echo "VERIFY OK: $$f"; \
 	done
 
@@ -51,13 +51,17 @@ phases-x86: $(VECS)
 	python3 phases/04_ring1_surgeon/pack_scenarios.py
 	# Minify Forth programs (strip comments + extra whitespace) for compact deployment
 	python3 scripts/minify_forth.py phases/01_qwen3/qwen3.fs data/min/qwen3.fs
+	python3 scripts/minify_forth.py phases/01_qwen3/qwen3_06b.fs data/min/qwen3_06b.fs
 	python3 scripts/minify_forth.py phases/03_minigpt_train/train.fs data/min/train.fs
 	python3 scripts/minify_forth.py phases/04_ring1_surgeon/surgeon.fs data/min/surgeon.fs
 	python3 scripts/minify_forth.py phases/05_ebpf_jev/jev.fs data/min/jev.fs
-	# Phase 01: Qwen3 Q8_0 (Pure LLVM IR + Forth vs Ref C -O2/-O3)
+	# Phase 01: Qwen3 Q8_0 (Pure LLVM IR + Forth vs Ref C -O2/-O3) + Real Qwen3-0.6B (.asmbin v2)
 	$(OPT) -O3 phases/01_qwen3/qwen3_vm.ll -o phases/01_qwen3/qwen3_vm.bc
 	$(X86_LLC) phases/01_qwen3/qwen3_vm.bc -o phases/01_qwen3/qwen3_vm.o
 	$(X86_LD) phases/01_qwen3/qwen3_vm.o -lm -lc $(LIBDIR)/crtn.o -o phases/01_qwen3/qwen3_forth_x86_64
+	$(OPT) -O3 phases/01_qwen3/qwen3_06b_vm.ll -o phases/01_qwen3/qwen3_06b_vm.bc
+	$(X86_LLC) phases/01_qwen3/qwen3_06b_vm.bc -o phases/01_qwen3/qwen3_06b_vm.o
+	$(X86_LD) phases/01_qwen3/qwen3_06b_vm.o -lm -lc $(LIBDIR)/crtn.o -o phases/01_qwen3/qwen3_06b_x86_64
 	$(CLANG) --target=x86_64-linux-gnu -O2 -fno-pie $(X86_INC) -c phases/01_qwen3/ref_qwen3.c -o phases/01_qwen3/ref_qwen3_O2.o
 	$(X86_LD) phases/01_qwen3/ref_qwen3_O2.o -lm -lc $(LIBDIR)/crtn.o -o phases/01_qwen3/ref_qwen3_O2
 	$(CLANG) --target=x86_64-linux-gnu -O3 -march=x86-64-v3 -fno-pie $(X86_INC) -c phases/01_qwen3/ref_qwen3.c -o phases/01_qwen3/ref_qwen3_O3.o
@@ -96,7 +100,7 @@ bench-all-qemu: bench-qemu
 
 clean:
 	rm -f bench/ref_jev_O2 bench/ref_jev_O3 phases/05_ebpf_jev/*.bc phases/05_ebpf_jev/*.o phases/05_ebpf_jev/forth_jev \
-	      phases/01_qwen3/*.bc phases/01_qwen3/*.o phases/01_qwen3/qwen3_forth_x86_64 phases/01_qwen3/ref_qwen3_O2 phases/01_qwen3/ref_qwen3_O3 \
+	      phases/01_qwen3/*.bc phases/01_qwen3/*.o phases/01_qwen3/qwen3_forth_x86_64 phases/01_qwen3/qwen3_06b_x86_64 phases/01_qwen3/ref_qwen3_O2 phases/01_qwen3/ref_qwen3_O3 \
 	      phases/02_baremetal_os/*.bc phases/02_baremetal_os/*.o phases/02_baremetal_os/*.elf \
 	      phases/03_minigpt_train/*.bc phases/03_minigpt_train/*.o phases/03_minigpt_train/train_forth_x86_64 \
 	      phases/04_ring1_surgeon/*.bc phases/04_ring1_surgeon/*.o phases/04_ring1_surgeon/surgeon_forth_x86_64 \
