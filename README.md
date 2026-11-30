@@ -209,15 +209,20 @@ Evaluated on the shared `21,280 B` reference weight pack (`ebpf_jev_model.bin`) 
 
 Combining *Thinking Forth* factorization, `OP_ADD_LIT` peephole fusion, `+!`, `O(1)` 32-bit FNV-1a hashed dictionaries, zero-copy KV-cache writes, fused `SGEMM+SiLU`, build-time comment/whitespace minification ([`scripts/minify_forth.py`](scripts/minify_forth.py)), and `-s --gc-sections` stripping cut total packaged Forth code by **60.0%** and shrunk stripped x86-64 ELFs to **14.6–34.1 KiB**:
 
-| Phase | Stripped x86-64 ELF | Forth Source (Original → Factored → Minified) | Total Packaged |
-|---|---:|---:|---:|
-| **Phase 01** (`qwen3` 4L) | **`19,712 B`** | `4,324 B` → `2,291 B` → **`1,882 B`** (`-56.5%`) | **`21,594 B`** |
-| **Phase 01** (`qwen3_06b`) | **`20,416 B`** | `3,045 B` → **`2,441 B`** (`-19.8%`) | **`22,857 B`** |
-| **Phase 02** (`forth_os`) | **`16,664 B`** | embedded Ring 0 Forth | **`16,664 B`** |
-| **Phase 03** (`train`) | **`34,888 B`** | `4,048 B` → `1,950 B` → **`1,683 B`** (`-58.4%`) | **`36,571 B`** |
-| **Phase 04** (`surgeon`) | **`16,136 B`** | `3,037 B` → `1,157 B` → **`902 B`** (`-70.3%`) | **`17,038 B`** |
-| **Phase 05** (`ebpf_jev`) | **`14,912 B`** | `3,572 B` → `1,839 B` → **`1,522 B`** (`-57.4%`) | **`16,434 B`** |
-| **Total `.fs` Scripts** | — | `18,026 B` → `10,282 B` → **`8,430 B`** (**`-53.2%`**) | — |
+| Phase | Stripped x86-64 ELF | Host Mach-O (`arm64`) | Reference Binary (x86-64 / `arm64`) | Forth Source (Original → Factored → Minified) | Total Packaged (x86-64) |
+|---|---:|---:|---:|---:|---:|
+| **Phase 01** (`qwen3` 4L) | **`19,712 B`** | — | `15,280 B` (`-O2`) / `14,832 B` (`-O3`) | `4,324 B` → `2,291 B` → **`1,882 B`** (`-56.5%`) | **`21,594 B`** |
+| **Phase 01** (`qwen3_06b`) | **`20,416 B`** | — | `15,064 B` (`llm.asm` `asm-llm`) | `3,045 B` → **`2,441 B`** (`-19.8%`) | **`22,857 B`** |
+| **Phase 02** (`forth_os`) | **`16,664 B`** | — | `25,404 B` (`llm.asm` `02-baremetal-os`) | embedded Ring 0 Forth | **`16,664 B`** |
+| **Phase 03** (`train`) | **`34,888 B`** | — | — | `4,048 B` → `1,950 B` → **`1,683 B`** (`-58.4%`) | **`36,571 B`** |
+| **Phase 04** (`surgeon`) | **`16,136 B`** | — | — | `3,037 B` → `1,157 B` → **`902 B`** (`-70.3%`) | **`17,038 B`** |
+| **Phase 05** (`ebpf_jev`) | **`14,912 B`** | **`50,696 B`** | `9,000 B` / `16,616 B` (`-O2`/`-O3`) · `34,168 B` (`arm64`) | `3,572 B` → `1,839 B` → **`1,522 B`** (`-57.4%`) | **`16,434 B`** |
+| **Total `.fs` Scripts** | — | — | — | `18,026 B` → `10,282 B` → **`8,430 B`** (**`-53.2%`**) | — |
+
+> **Notes on host vs guest images:**
+> - **x86-64 Linux host / KVM binaries** (`14,912 B`–`34,888 B`) are stripped (`-s --gc-sections`) dynamically linked ELFs (except `forth_os.elf`, which is a `16,664 B` static Multiboot 1 Ring 0 kernel).
+> - **macOS Apple Silicon (`arm64`) host binary** (`phases/05_ebpf_jev/forth_jev`: **`50,696 B`** vs `bench/ref_jev_O2`/`O3`: `34,168 B`) is a stripped Mach-O executable (`-Wl,-dead_strip` + `strip`) built natively via `make all`.
+> - **Zero-Docker QEMU x86-64 Linux 6.12 VM images** (built locally in `qemu_x86/`): `vmlinuz` (`12,171,200 B`) + `initramfs.cpio.gz` (`3,057,874 B`).
 
 ---
 
