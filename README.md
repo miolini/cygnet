@@ -23,7 +23,7 @@ Cygnet explores how a **hand-written LLVM IR (`.ll`) Forth virtual machine** exe
 
 | Phase | Workload | Stripped x86-64 ELF | Minified `.fs` | AMD Ryzen 9 7950X KVM Result |
 |---|---|---:|---:|---|
-| [**01**](#phase-01--qwen3-q8_0-transformer) | Qwen3 `Q8_0` Transformer (4L parity + **Real `Qwen3-0.6B`** `.asmbin` v2) | `19,712 B` / `22,688 B` | `1,882 B` / `3,582 B` | **`33,236 tok/s`** (4L) · **`669.7` prefill / `62.7` decode tok/s** (`Qwen3-0.6B`) |
+| [**01**](#phase-01--qwen3-q8_0-transformer) | Qwen3 `Q8_0` Transformer (4L parity + **Real `Qwen3-0.6B`** `.asmbin` v2) | `19,712 B` / `22,688 B` | `1,882 B` / `3,582 B` | **`33,236 tok/s`** (4L) · **`457.7` prefill / `62.7` decode tok/s** (`Qwen3-0.6B`) |
 | [**02**](#phase-02--bare-metal-ring-0-forth-os) | Bare-Metal Ring 0 Forth OS (Multiboot 1, 80×25 VGA + COM1 REPL) | `16,664 B` | embedded | **~45 ms cold boot** (`253.7M` RDTSC cycles), zero Linux / zero libc |
 | [**03**](#phase-03--from-scratch-mini-gpt-trainer) | From-Scratch Mini-GPT Trainer (AVX2+FMA SGEMM + AdamW + Braille TUI) | `34,888 B` | `1,683 B` | **`206,941 tok/s`** (`0.05 s` for 160 steps, `loss 4.17 → 2.08`, `grad_cos=0.9999999`) |
 | [**04**](#phase-04--kernel-surgeon--live-patching) | Kernel Surgeon (3-Action Safety Policy + Static Patcher + Live Traps) | `16,136 B` | `902 B` | **`122/122` (`100.0%` pass@1)**, `0` dangerous, **`139.2 ns/dec`**, `3/3` live traps |
@@ -46,10 +46,10 @@ Zero-copy `mmap(..., MAP_POPULATE)` of the `.asmbin` v2 weight pack (`28L`, `D=1
 
 | Threads (Ryzen 9 7950X) | `alesha-pro/llm.asm` (`asm-llm`, `15,064 B`) | Cygnet (`qwen3_06b_x86_64`, `22,688 B`) | Prefill Speedup |
 |---:|---|---|---:|
-| **1T** | `63.88` prefill / `49.82` decode tok/s | **`159.67` prefill** / `41.11` decode tok/s | **`2.50x`** |
-| **4T** | `85.67` prefill / `67.02` decode tok/s | **`457.54` prefill** / **`62.67` decode tok/s** (`15.96 ms/tok`) | **`5.34x`** |
-| **8T** | `88.69` prefill / `63.75` decode tok/s | **`669.70` prefill** / `62.55` decode tok/s (`15.99 ms/tok`) | **`7.55x`** |
-| **16T** | `82.36` prefill / `60.52` decode tok/s | **`650.89` prefill** / `60.06` decode tok/s (`16.65 ms/tok`) | **`7.90x`** |
+| **1T** | `63.88` prefill / `49.82` decode tok/s | **`84.79` prefill** / `41.40` decode tok/s | **`1.33x`** |
+| **4T** | `85.67` prefill / `67.02` decode tok/s | **`275.79` prefill** / **`62.66` decode tok/s** (`15.96 ms/tok`) | **`3.22x`** |
+| **8T** | `88.69` prefill / `63.75` decode tok/s | **`446.39` prefill** / `62.62` decode tok/s (`15.97 ms/tok`) | **`5.03x`** |
+| **16T** | `82.36` prefill / `60.52` decode tok/s | **`457.72` prefill** / `58.37` decode tok/s (`17.13 ms/tok`) | **`5.56x`** |
 
 <div align="center">
 <img src="assets/p01-qwen3-06b.png" alt="Phase 01 Real Qwen3-0.6B Generation on Ryzen 9 7950X KVM" width="640" />
